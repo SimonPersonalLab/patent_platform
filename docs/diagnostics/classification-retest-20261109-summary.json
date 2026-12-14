@@ -1,0 +1,195 @@
+{
+  "date": "2026-11-09",
+  "reportId": "0e87b40f-7793-4f08-a041-c632aa2a1d87",
+  "model": "deepseek-v4-flash",
+  "provider": "https://api.deepseek.com",
+  "liveTestStatus": "APPROVED_EXECUTED",
+  "sentRequests": 5,
+  "targetFeatureIds": [
+    "F1",
+    "F2",
+    "F4",
+    "F5",
+    "F6",
+    "F7"
+  ],
+  "relationIds": [
+    "R1",
+    "R2",
+    "R3",
+    "R4",
+    "R5"
+  ],
+  "documents": [
+    {
+      "id": "e047a9a5-e01b-410c-81e6-b7b4826e0060",
+      "docNumber": "114531083",
+      "kind": "B",
+      "title": "永磁同步电机单电流传感器预测控制和参数辨识方法",
+      "claimsCharacters": 2221,
+      "descriptionCharacters": 6472,
+      "drawingsCharacters": 0,
+      "availableSections": [
+        "claims",
+        "description"
+      ],
+      "materialHash": "1270e5a9b0a3a54c31409a8f8dcc3901419f9c8b360f50bdbaa5f323778f5ace"
+    },
+    {
+      "id": "6e7f1367-7981-4e0f-8569-21a7770efe06",
+      "docNumber": "114374350",
+      "kind": "B",
+      "title": "一种表贴式永磁同步电机参数辨识方法",
+      "claimsCharacters": 4272,
+      "descriptionCharacters": 8835,
+      "drawingsCharacters": 0,
+      "availableSections": [
+        "claims",
+        "description"
+      ],
+      "materialHash": "c080e3e027885911f15ea39cbe9adf49cc31459547acdad4208fb24f35ede73a"
+    }
+  ],
+  "offlineValidation": {
+    "emptyMatrices": {
+      "e047a9a5-e01b-410c-81e6-b7b4826e0060": [
+        "必要特征F1未逐项唯一映射",
+        "必要特征F2未逐项唯一映射",
+        "必要特征F4未逐项唯一映射",
+        "必要特征F5未逐项唯一映射",
+        "必要特征F6未逐项唯一映射",
+        "必要特征F7未逐项唯一映射",
+        "技术关系R1未逐项唯一映射",
+        "技术关系R2未逐项唯一映射",
+        "技术关系R3未逐项唯一映射",
+        "技术关系R4未逐项唯一映射",
+        "技术关系R5未逐项唯一映射"
+      ],
+      "6e7f1367-7981-4e0f-8569-21a7770efe06": [
+        "必要特征F1未逐项唯一映射",
+        "必要特征F2未逐项唯一映射",
+        "必要特征F4未逐项唯一映射",
+        "必要特征F5未逐项唯一映射",
+        "必要特征F6未逐项唯一映射",
+        "必要特征F7未逐项唯一映射",
+        "技术关系R1未逐项唯一映射",
+        "技术关系R2未逐项唯一映射",
+        "技术关系R3未逐项唯一映射",
+        "技术关系R4未逐项唯一映射",
+        "技术关系R5未逐项唯一映射"
+      ]
+    },
+    "completeNotFoundMatrices": {
+      "e047a9a5-e01b-410c-81e6-b7b4826e0060": [],
+      "6e7f1367-7981-4e0f-8569-21a7770efe06": []
+    }
+  },
+  "scope": "复测需发送目标技术方案、一级特征与原文依据、技术关系、上述两篇文献已有权利要求及说明书；不覆盖现有报告。",
+  "responseFile": "docs/diagnostics/report-classification-20261109-response.json",
+  "responseSummary": {
+    "allHttp200": true,
+    "allFinishStop": true,
+    "originalMissingMappingsReproduced": false,
+    "documents": [
+      {
+        "id": "e047a9a5-e01b-410c-81e6-b7b4826e0060",
+        "duplicates": [
+          {
+            "id": "F1",
+            "count": 2
+          }
+        ],
+        "invalidFeatureEvidence": [
+          {
+            "id": "F1",
+            "hasEllipsis": false
+          },
+          {
+            "id": "F1",
+            "hasEllipsis": true
+          },
+          {
+            "id": "F5",
+            "hasEllipsis": true
+          },
+          {
+            "id": "F6",
+            "hasEllipsis": true
+          },
+          {
+            "id": "F7",
+            "hasEllipsis": true
+          }
+        ],
+        "invalidRelationEvidence": [
+          {
+            "id": "R4",
+            "hasEllipsis": true
+          }
+        ]
+      },
+      {
+        "id": "6e7f1367-7981-4e0f-8569-21a7770efe06",
+        "duplicates": [],
+        "invalidFeatureEvidence": [
+          {
+            "id": "F1",
+            "hasEllipsis": true
+          }
+        ],
+        "invalidRelationEvidence": [
+          {
+            "id": "R4",
+            "hasEllipsis": true
+          }
+        ]
+      }
+    ],
+    "results": [
+      {
+        "id": "e047a9a5-e01b-410c-81e6-b7b4826e0060",
+        "category": "REVIEW_REQUIRED",
+        "candidateCategory": "REVIEW_REQUIRED",
+        "mappingCount": 6,
+        "ruleValidation": {
+          "version": "2026-11-04-v6",
+          "status": "PASS",
+          "errors": [],
+          "dateStatus": "NOT_APPLICABLE",
+          "featureCoverageRate": 33.33333333333333,
+          "relationCoverageRate": 80,
+          "evidenceCompletenessRate": 54.54545454545454
+        },
+        "decisionAudit": {
+          "factualAnalysis": "completed",
+          "ruleRelationship": "REVIEW_REQUIRED",
+          "verification": "yes",
+          "verifiedByThreeAgents": true
+        }
+      },
+      {
+        "id": "6e7f1367-7981-4e0f-8569-21a7770efe06",
+        "category": "REVIEW_REQUIRED",
+        "candidateCategory": "A",
+        "mappingCount": 6,
+        "ruleValidation": {
+          "version": "2026-11-04-v6",
+          "status": "REVIEW_REQUIRED",
+          "errors": [
+            "特征F1引用无效"
+          ],
+          "dateStatus": "NOT_APPLICABLE",
+          "featureCoverageRate": 0,
+          "relationCoverageRate": 0,
+          "evidenceCompletenessRate": 18.181818181818183
+        },
+        "decisionAudit": {
+          "factualAnalysis": "completed",
+          "ruleRelationship": "A",
+          "verification": "no",
+          "verifiedByThreeAgents": false
+        }
+      }
+    ]
+  }
+}

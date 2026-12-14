@@ -1,0 +1,40 @@
+name: patent-platform-search
+
+services:
+  opensearch:
+    image: opensearchproject/opensearch:3.9.0
+    restart: unless-stopped
+    environment:
+      discovery.type: single-node
+      cluster.name: patent-platform-local
+      node.name: patent-search-01
+      OPENSEARCH_JAVA_OPTS: -Xms1g -Xmx1g
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      DISABLE_SECURITY_PLUGIN: "true"
+    # 本机开发实例：未启用认证，只允许从本机回环地址访问。
+    ports:
+      - "127.0.0.1:9200:9200"
+    volumes:
+      - "${OPENSEARCH_DATA_PATH:-opensearch-data}:/usr/share/opensearch/data"
+    mem_limit: 4g
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - curl --fail --silent 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s' >/dev/null
+      interval: 15s
+      timeout: 10s
+      retries: 12
+      start_period: 60s
+
+volumes:
+  opensearch-data:
+    name: patent-platform-opensearch-data

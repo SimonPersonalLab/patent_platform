@@ -1,0 +1,433 @@
+{
+  "mode": "已记录的异常A响应注入，局部修复及B/C调用真实DeepSeek",
+  "startedAt": "2026-11-09T08:17:37.001Z",
+  "calls": [
+    {
+      "stage": "evidence-repair",
+      "startedAt": "2026-11-09T08:17:37.338Z",
+      "ms": 385,
+      "status": 200,
+      "response": {
+        "id": "43002dd0-7ac7-4f6b-bde1-5797cc1cff7b",
+        "object": "chat.completion",
+        "created": 1794212264,
+        "model": "deepseek-flash",
+        "choices": [
+          {
+            "index": 0,
+            "message": {
+              "role": "assistant",
+              "content": "{\"documents\":[{\"id\":\"e047a9a5-e01b-410c-81e6-b7b4826e0060\",\"disclosures\":[{\"featureId\":\"F1\",\"disclosureStatus\":\"EXPLICIT\",\"evidenceIds\":[\"Ee047a9a5-e01b-410c-81e6-b7b4826e0060:claims:0\",\"Ee047a9a5-e01b-410c-81e6-b7b4826e0060:claims:900\"]},{\"featureId\":\"F5\",\"disclosureStatus\":\"EXPLICIT\",\"evidenceIds\":[\"Ee047a9a5-e01b-410c-81e6-b7b4826e0060:claims:0\"]},{\"featureId\":\"F6\",\"disclosureStatus\":\"EXPLICIT\",\"evidenceIds\":[\"Ee047a9a5-e01b-410c-81e6-b7b4826e0060:claims:0\",\"Ee047a9a5-e01b-410c-81e6-b7b4826e0060:claims:900\"]},{\"featureId\":\"F7\",\"disclosureStatus\":\"EXPLICIT\",\"evidenceIds\":[\"Ee047a9a5-e01b-410c-81e6-b7b4826e0060:claims:900\",\"Ee047a9a5-e01b-410c-81e6-b7b4826e0060:claims:1800\"]}],\"relationDisclosures\":[{\"relationId\":\"R4\",\"disclosureStatus\":\"EXPLICIT\",\"evidenceIds\":[\"Ee047a9a5-e01b-410c-81e6-b7b4826e0060:claims:0\"]}]},{\"id\":\"6e7f1367-7981-4e0f-8569-21a7770efe06\",\"disclosures\":[{\"featureId\":\"F1\",\"disclosureStatus\":\"PARTIAL\",\"evidenceIds\":[\"E6e7f1367-7981-4e0f-8569-21a7770efe06:claims:900\"]}],\"relationDisclosures\":[{\"relationId\":\"R4\",\"disclosureStatus\":\"PARTIAL\",\"evidenceIds\":[\"E6e7f1367-7981-4e0f-8569-21a7770efe06:claims:3600\"]}]}]}"
+            },
+            "logprobs": null,
+            "finish_reason": "stop"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 22924,
+          "completion_tokens": 520,
+          "total_tokens": 23444,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "prompt_cache_hit_tokens": 0,
+          "prompt_cache_miss_tokens": 22924
+        },
+        "system_fingerprint": "bc19ba97cbe016479903222bb1578db6"
+      },
+      "parsed": {
+        "documents": [
+          {
+            "id": "e047a9a5-e01b-410c-81e6-b7b4826e0060",
+            "disclosures": [
+              {
+                "featureId": "F1",
+                "disclosureStatus": "EXPLICIT",
+                "evidenceIds": [
+                  "Ee047a9a5-e01b-410c-81e6-b7b4826e0060:claims:0",
+                  "Ee047a9a5-e01b-410c-81e6-b7b4826e0060:claims:900"
+                ]
+              },
+              {
+                "featureId": "F5",
+                "disclosureStatus": "EXPLICIT",
+                "evidenceIds": [
+                  "Ee047a9a5-e01b-410c-81e6-b7b4826e0060:claims:0"
+                ]
+              },
+              {
+                "featureId": "F6",
+                "disclosureStatus": "EXPLICIT",
+                "evidenceIds": [
+                  "Ee047a9a5-e01b-410c-81e6-b7b4826e0060:claims:0",
+                  "Ee047a9a5-e01b-410c-81e6-b7b4826e0060:claims:900"
+                ]
+              },
+              {
+                "featureId": "F7",
+                "disclosureStatus": "EXPLICIT",
+                "evidenceIds": [
+                  "Ee047a9a5-e01b-410c-81e6-b7b4826e0060:claims:900",
+                  "Ee047a9a5-e01b-410c-81e6-b7b4826e0060:claims:1800"
+                ]
+              }
+            ],
+            "relationDisclosures": [
+              {
+                "relationId": "R4",
+                "disclosureStatus": "EXPLICIT",
+                "evidenceIds": [
+                  "Ee047a9a5-e01b-410c-81e6-b7b4826e0060:claims:0"
+                ]
+              }
+            ]
+          },
+          {
+            "id": "6e7f1367-7981-4e0f-8569-21a7770efe06",
+            "disclosures": [
+              {
+                "featureId": "F1",
+                "disclosureStatus": "PARTIAL",
+                "evidenceIds": [
+                  "E6e7f1367-7981-4e0f-8569-21a7770efe06:claims:900"
+                ]
+              }
+            ],
+            "relationDisclosures": [
+              {
+                "relationId": "R4",
+                "disclosureStatus": "PARTIAL",
+                "evidenceIds": [
+                  "E6e7f1367-7981-4e0f-8569-21a7770efe06:claims:3600"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "stage": "B",
+      "startedAt": "2026-11-09T08:17:39.957Z",
+      "ms": 189,
+      "status": 200,
+      "response": {
+        "id": "12be9f1b-56a0-4276-92eb-d65f9a168200",
+        "object": "chat.completion",
+        "created": 1794212266,
+        "model": "deepseek-flash",
+        "choices": [
+          {
+            "index": 0,
+            "message": {
+              "role": "assistant",
+              "content": "{\"relationships\":[{\"documentId\":\"e047a9a5-e01b-410c-81e6-b7b4826e0060\",\"relation\":\"X\",\"judgmentPath\":\"X_NOVELTY\",\"combinationDocumentIds\":[],\"reason\":\"该文献权利要求1-3构成同一完整实施方案，明确记载：步骤一建立d-q坐标系数学模型并建立无差拍电流预测控制模型（F1、F7）；步骤二利用单电流传感器采集母线电流、转速、位置角并结合开关状态、SVPWM七段式两次采样及三相电流和为零重构三相电流（F2、F3）；将重构电流变换为d-q轴电流输入无差拍预测模型计算下一时刻SVPWM范围内预测电压（F4、F7）；步骤四建立y(k)=x(k)θ最小二乘关系式（F5），建立递推公式并设置P(0)=αI、θ(0)=ε，将d-q轴电流与预测电压代入递推辨识定子电感与转子磁链（F6）。各必要特征及其组合关系、步骤顺序、参数初始值设置均在同一文献中可回查，公式图片不影响文字已明确的变量含义与递推关系认定，故单篇完整公开全部必要特征。\",\"distinguishingFeatureIds\":[],\"actualTechnicalProblem\":\"\",\"inventiveStepReason\":\"\",\"commonKnowledgeEvidenceIds\":[],\"xNoveltyEvaluated\":true,\"xInventivenessEvaluated\":false,\"yEvaluated\":false,\"analysisScope\":\"本次输入范围内对e047a9a5-e01b-410c-81e6-b7b4826e0060的权利要求书与说明书进行单篇新颖性核查，未跨文献拼接。\",\"aRelevanceReason\":\"\",\"yCombinationAnalysis\":{\"status\":\"NOT_EVALUATED\",\"reason\":\"该文献已构成单篇新颖性X，无需进行组合分析。\"},\"unresolvedKeyIssues\":[]},{\"documentId\":\"6e7f1367-7981-4e0f-8569-21a7770efe06\",\"relation\":\"A\",\"judgmentPath\":\"A_BACKGROUND\",\"combinationDocumentIds\":[],\"reason\":\"该文献与目标方案在表贴式永磁同步电机d-q轴电压方程建模、递推最小二乘在线辨识定子电感与转子磁链这一具体技术对象和技术手段上存在实质关联，可作为背景技术参考；但其采用位置角方波注入形成两种电压状态解耦后辨识，未涉及单电流传感器母线电流采集与相电流重构、无差拍电流预测控制及SVPWM预测电压计算，不构成同一完整方案。\",\"distinguishingFeatureIds\":[\"F2\",\"F4\",\"F7\"],\"actualTechnicalProblem\":\"\",\"inventiveStepReason\":\"\",\"commonKnowledgeEvidenceIds\":[],\"xNoveltyEvaluated\":true,\"xInventivenessEvaluated\":true,\"yEvaluated\":true,\"analysisScope\":\"本次输入范围内对6e7f1367-7981-4e0f-8569-21a7770efe06完成单篇新颖性、单篇创造性及与e047a9a5-e01b-410c-81e6-b7b4826e0060的两篇组合分析。\",\"aRelevanceReason\":\"该文献权利要求记载表贴式永磁电机两相旋转坐标系电压方程（含d-q轴电压、电流、电角速度、转子磁链、定子电阻、定子电感），并记载利用递归最小二乘法观测器对定子电感、定子电阻和转子磁链进行在线辨识，与目标F1的d-q坐标系数学模型及F6的递推最小二乘参数辨识属于相同技术对象和相同技术手段，具有背景技术关联价值。\",\"yCombinationAnalysis\":{\"status\":\"NOT_SUPPORTED\",\"reason\":\"以e047a9a5-e01b-410c-81e6-b7b4826e0060为最接近文献时其已单篇覆盖全部必要特征，无需组合；以6e7f1367-7981-4e0f-8569-21a7770efe06为最接近文献时，其区别特征F2、F4、F7涉及单电流传感器相电流重构与无差拍预测控制，另一篇e047a9a5-e01b-410c-81e6-b7b4826e0060虽含这些特征，但两篇针对的参数辨识激励方式不同（方波注入解耦辨识与预测电压/电流递推辨识），本次范围内未发现针对相同具体技术问题将二者结合的可验证技术启示，故组合不成立。\"},\"unresolvedKeyIssues\":[]}]}"
+            },
+            "logprobs": null,
+            "finish_reason": "stop"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 11863,
+          "completion_tokens": 1004,
+          "total_tokens": 12867,
+          "prompt_tokens_details": {
+            "cached_tokens": 4352
+          },
+          "prompt_cache_hit_tokens": 4352,
+          "prompt_cache_miss_tokens": 7511
+        },
+        "system_fingerprint": "bc19ba97cbe016479903222bb1578db6"
+      },
+      "parsed": {
+        "relationships": [
+          {
+            "documentId": "e047a9a5-e01b-410c-81e6-b7b4826e0060",
+            "relation": "X",
+            "judgmentPath": "X_NOVELTY",
+            "combinationDocumentIds": [],
+            "reason": "该文献权利要求1-3构成同一完整实施方案，明确记载：步骤一建立d-q坐标系数学模型并建立无差拍电流预测控制模型（F1、F7）；步骤二利用单电流传感器采集母线电流、转速、位置角并结合开关状态、SVPWM七段式两次采样及三相电流和为零重构三相电流（F2、F3）；将重构电流变换为d-q轴电流输入无差拍预测模型计算下一时刻SVPWM范围内预测电压（F4、F7）；步骤四建立y(k)=x(k)θ最小二乘关系式（F5），建立递推公式并设置P(0)=αI、θ(0)=ε，将d-q轴电流与预测电压代入递推辨识定子电感与转子磁链（F6）。各必要特征及其组合关系、步骤顺序、参数初始值设置均在同一文献中可回查，公式图片不影响文字已明确的变量含义与递推关系认定，故单篇完整公开全部必要特征。",
+            "distinguishingFeatureIds": [],
+            "actualTechnicalProblem": "",
+            "inventiveStepReason": "",
+            "commonKnowledgeEvidenceIds": [],
+            "xNoveltyEvaluated": true,
+            "xInventivenessEvaluated": false,
+            "yEvaluated": false,
+            "analysisScope": "本次输入范围内对e047a9a5-e01b-410c-81e6-b7b4826e0060的权利要求书与说明书进行单篇新颖性核查，未跨文献拼接。",
+            "aRelevanceReason": "",
+            "yCombinationAnalysis": {
+              "status": "NOT_EVALUATED",
+              "reason": "该文献已构成单篇新颖性X，无需进行组合分析。"
+            },
+            "unresolvedKeyIssues": []
+          },
+          {
+            "documentId": "6e7f1367-7981-4e0f-8569-21a7770efe06",
+            "relation": "A",
+            "judgmentPath": "A_BACKGROUND",
+            "combinationDocumentIds": [],
+            "reason": "该文献与目标方案在表贴式永磁同步电机d-q轴电压方程建模、递推最小二乘在线辨识定子电感与转子磁链这一具体技术对象和技术手段上存在实质关联，可作为背景技术参考；但其采用位置角方波注入形成两种电压状态解耦后辨识，未涉及单电流传感器母线电流采集与相电流重构、无差拍电流预测控制及SVPWM预测电压计算，不构成同一完整方案。",
+            "distinguishingFeatureIds": [
+              "F2",
+              "F4",
+              "F7"
+            ],
+            "actualTechnicalProblem": "",
+            "inventiveStepReason": "",
+            "commonKnowledgeEvidenceIds": [],
+            "xNoveltyEvaluated": true,
+            "xInventivenessEvaluated": true,
+            "yEvaluated": true,
+            "analysisScope": "本次输入范围内对6e7f1367-7981-4e0f-8569-21a7770efe06完成单篇新颖性、单篇创造性及与e047a9a5-e01b-410c-81e6-b7b4826e0060的两篇组合分析。",
+            "aRelevanceReason": "该文献权利要求记载表贴式永磁电机两相旋转坐标系电压方程（含d-q轴电压、电流、电角速度、转子磁链、定子电阻、定子电感），并记载利用递归最小二乘法观测器对定子电感、定子电阻和转子磁链进行在线辨识，与目标F1的d-q坐标系数学模型及F6的递推最小二乘参数辨识属于相同技术对象和相同技术手段，具有背景技术关联价值。",
+            "yCombinationAnalysis": {
+              "status": "NOT_SUPPORTED",
+              "reason": "以e047a9a5-e01b-410c-81e6-b7b4826e0060为最接近文献时其已单篇覆盖全部必要特征，无需组合；以6e7f1367-7981-4e0f-8569-21a7770efe06为最接近文献时，其区别特征F2、F4、F7涉及单电流传感器相电流重构与无差拍预测控制，另一篇e047a9a5-e01b-410c-81e6-b7b4826e0060虽含这些特征，但两篇针对的参数辨识激励方式不同（方波注入解耦辨识与预测电压/电流递推辨识），本次范围内未发现针对相同具体技术问题将二者结合的可验证技术启示，故组合不成立。"
+            },
+            "unresolvedKeyIssues": []
+          }
+        ]
+      }
+    },
+    {
+      "stage": "C",
+      "startedAt": "2026-11-09T08:17:45.977Z",
+      "ms": 230,
+      "status": 200,
+      "response": {
+        "id": "454a5344-00be-45cb-8d70-2ef29e251e46",
+        "object": "chat.completion",
+        "created": 1794212273,
+        "model": "deepseek-flash",
+        "choices": [
+          {
+            "index": 0,
+            "message": {
+              "role": "assistant",
+              "content": "{\"verdicts\":[{\"documentId\":\"e047a9a5-e01b-410c-81e6-b7b4826e0060\",\"answer\":\"yes\"},{\"documentId\":\"6e7f1367-7981-4e0f-8569-21a7770efe06\",\"answer\":\"yes\"}]}"
+            },
+            "logprobs": null,
+            "finish_reason": "stop"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 12521,
+          "completion_tokens": 73,
+          "total_tokens": 12594,
+          "prompt_tokens_details": {
+            "cached_tokens": 4352
+          },
+          "prompt_cache_hit_tokens": 4352,
+          "prompt_cache_miss_tokens": 8169
+        },
+        "system_fingerprint": "bc19ba97cbe016479903222bb1578db6"
+      },
+      "parsed": {
+        "verdicts": [
+          {
+            "documentId": "e047a9a5-e01b-410c-81e6-b7b4826e0060",
+            "answer": "yes"
+          },
+          {
+            "documentId": "6e7f1367-7981-4e0f-8569-21a7770efe06",
+            "answer": "yes"
+          }
+        ]
+      }
+    }
+  ],
+  "results": [
+    {
+      "category": "X",
+      "confidence": "高",
+      "conclusion": "该文献权利要求1-3构成同一完整实施方案，明确记载：步骤一建立d-q坐标系数学模型并建立无差拍电流预测控制模型（F1、F7）；步骤二利用单电流传感器采集母线电流、转速、位置角并结合开关状态、SVPWM七段式两次采样及三相电流和为零重构三相电流（F2、F3）；将重构电流变换为d-q轴电流输入无差拍预测模型计算下一时刻SVPWM范围内预测电压（F4、F7）；步骤四建立y(k)=x(k)θ最小二乘关系式（F5），建立递推公式并设置P(0)=αI、θ(0)=ε，将d-q轴电流与预测电压代入递推辨识定子电感与转子磁链（F6）。各必要特征及其组合关系、步骤顺序、参数初始值设置均在同一文献中可回查，公式图片不影响文字已明确的变量含义与递推关系认定，故单篇完整公开全部必要特征。",
+      "comparisonSummary": {
+        "similarities": "双方均建立d-q坐标系数学模型并采用表贴式结构假设给出电压与转矩方程；均用单电流传感器采集母线电流、转速、位置角并结合开关状态重构三相电流；均以递推最小二乘在线辨识定子电感与转子磁链。",
+        "differences": "比对范围内未见实质技术差异；该文献与目标交底书在步骤、公式结构、参数初始值设置及无差拍预测控制模型改进上高度一致，仅公式图片无法逐字读取，未发现明确区别。"
+      },
+      "featureMappings": [
+        {
+          "targetFeature": "建立永磁同步电机d-q坐标系数学模型，基于表贴式结构假设给出定子电压方程与电磁转矩方程，为预测控制提供模型基础。",
+          "referenceDisclosure": "EXPLICIT：\"1.永磁同步电机单电流传感器预测控制和参数辨识方法，其特征在于：具体包括以下步骤： 步骤一、建立永磁同步电机在d-q坐标系下的数学模型，并建立无差拍电流预测控制模型； 步骤二、利用电流传感器实时在线采集逆变器母线电流i、转子转速ω、转子位置角θ；利用逆变器的实时开关状态和和所述逆变器母线电流i重构出三相电流i、i、i，包括：根据逆变器三相开关S、S、S的开关状态组合，确定母线电流i与各相电流之间的关系；采用SVPWM七段式调制模式，在一个开关周期前半个周期内不同电压矢量作用时刻采集两次母线电流，并根据i+i+i＝0的关系，重构全部三个相电流； 将重构出的所述三相电流转换为d-q坐标系下的电流； 步骤三、将步骤二得到的d-q坐标系下的电流输入步骤一中所建立的无差拍电流预测控制模型，实时计算出下一时刻SVPWM输出电压范围内的预测电压； 步骤四、根据永磁同步电机电压方程与转矩方程，建立具有y(k)＝x(k)θ形式的最小二乘关系式，其中y(k)为系统输出序列，x(k)为系统输入序列，θ为待辨识的参数序列： icf0001 254 1000 FDA0004727322780000011.JPG drawing JPEG portrait no 式中，k为某时刻，u(k-1)为k-1时刻d轴的预测电压，u(k-1)为k-1时刻q轴的预测电压，为d轴的预测电流，为q轴的预测电流，R为定子电阻，ω为转子的电角速度，T为开关周期，L为定子电感，ψ为转子磁链； 针对所述最小二乘关系式建立以下递推公式： θ(m+1)＝θ(m)+K(m+1)[y(m+1)-x(m+1)θ(m)] icf0004 152 802 FDA0004727322780000014.JPG drawing JPEG portrait no P(m+1)＝P(m)-K(m+1)x(m+1)P(m) 式中，K和P为中间过程的递推矩阵，m为递推次数；所述递推公式矩阵P和θ的初始值设置如下： P(0)＝αI θ(0)＝ε 式中，α为数量级在10～10范围的充分大正实数，I为单位矩阵，ε取零向量； 将步骤二得到的d-q坐标系下的电流以及步骤三得到的预测电压代入递推公式，辨识出定子电感L和转子磁链ψ两个电机参数。\\n2.如权利要求1所述的方法，其特征在于：步骤一中所建立的数学模型基于以下几点假设： ①永磁同步电机的磁路特性为线性，没有磁滞、磁饱和现象； ②定子三相绕组参数值相同，角度相隔120°，且在气隙中形成的磁场为正弦分布； ③定子绕组和转子永磁体间形成的气隙均匀分布； 永磁同步电机采用表贴式结构，则所述数学模型具有以下关系： icf0005 124 517 FDA0004727322780000021.JPG drawing JPEG portrait no icf0006 128 663 FDA0004727322780000022.JPG drawing JPEG portrait no T＝1.5piψ icf0007 122 387 FDA0004727322780000023.JPG drawing JPEG portrait no 式中，u、u为d-q坐标系下定子电压；i、i为d-q坐标系下定子电流；ψ为转子磁链；R为定子电阻；L为定子电感；ω和ω分别为转子的电角速度和机械角速度；T为电磁转矩；T为负载转矩；p为电机的极对数；t为时间变量；J为负载转动惯量。\\n3.如权利要求1所述的方法，其特征在于：步骤三中所述无差拍电流预测控制模型的建立过程包括： 首先，选取k时刻作为当前时刻，建立k+1时刻电流的无差拍预测控制模型： icf0008 135 967 FDA0004727322780000031.JPG drawing JPEG portrait no icf0009 121 1000 FDA0004727322780000032.JPG drawing JPEG portrait no icf0010 123 1000 FDA0004727322780000033.JPG drawing JPEG portrait no icf0011 108 1000 FDA0004727322780000034.JPG drawing JPEG portrait no 式中，i(k",
+          "assessment": "已披露"
+        },
+        {
+          "targetFeature": "利用单电流传感器采集逆变器母线电流、转子转速和转子位置角，结合逆变器实时开关状态重构三相电流。",
+          "referenceDisclosure": "EXPLICIT：步骤二、利用电流传感器实时在线采集逆变器母线电流i、转子转速ω、转子位置角θ；利用逆变器的实时开关状态和和所述逆变器母线电流i重构出三相电流i、i、i，包括：根据逆变器三相开关S、S、S的开关状态组合，确定母线电流i与各相电流之间的关系；采用SVPWM七段式调制模式，在一个开关周期前半个周期内不同电压矢量作用时刻采集两次母线电流，并根据i+i+i＝0的关系，重构全部三个相电流；",
+          "assessment": "已披露"
+        },
+        {
+          "targetFeature": "将重构出的三相电流转换为d-q坐标系下的电流，作为无差拍电流预测控制模型的输入。",
+          "referenceDisclosure": "EXPLICIT：将重构出的所述三相电流转换为d-q坐标系下的电流；步骤三、将步骤二得到的d-q坐标系下的电流输入步骤一中所建立的无差拍电流预测控制模型，实时计算出下一时刻SVPWM输出电压范围内的预测电压；",
+          "assessment": "已披露"
+        },
+        {
+          "targetFeature": "根据永磁同步电机电压方程与转矩方程建立y(k)=x(k)θ形式的最小二乘关系式，以d-q轴预测电压和预测电流构造输入输出序列。",
+          "referenceDisclosure": "EXPLICIT：\"1.永磁同步电机单电流传感器预测控制和参数辨识方法，其特征在于：具体包括以下步骤： 步骤一、建立永磁同步电机在d-q坐标系下的数学模型，并建立无差拍电流预测控制模型； 步骤二、利用电流传感器实时在线采集逆变器母线电流i、转子转速ω、转子位置角θ；利用逆变器的实时开关状态和和所述逆变器母线电流i重构出三相电流i、i、i，包括：根据逆变器三相开关S、S、S的开关状态组合，确定母线电流i与各相电流之间的关系；采用SVPWM七段式调制模式，在一个开关周期前半个周期内不同电压矢量作用时刻采集两次母线电流，并根据i+i+i＝0的关系，重构全部三个相电流； 将重构出的所述三相电流转换为d-q坐标系下的电流； 步骤三、将步骤二得到的d-q坐标系下的电流输入步骤一中所建立的无差拍电流预测控制模型，实时计算出下一时刻SVPWM输出电压范围内的预测电压； 步骤四、根据永磁同步电机电压方程与转矩方程，建立具有y(k)＝x(k)θ形式的最小二乘关系式，其中y(k)为系统输出序列，x(k)为系统输入序列，θ为待辨识的参数序列： icf0001 254 1000 FDA0004727322780000011.JPG drawing JPEG portrait no 式中，k为某时刻，u(k-1)为k-1时刻d轴的预测电压，u(k-1)为k-1时刻q轴的预测电压，为d轴的预测电流，为q轴的预测电流，R为定子电阻，ω为转子的电角速度，T为开关周期，L为定子电感，ψ为转子磁链； 针对所述最小二乘关系式建立以下递推公式： θ(m+1)＝θ(m)+K(m+1)[y(m+1)-x(m+1)θ(m)] icf0004 152 802 FDA0004727322780000014.JPG drawing JPEG portrait no P(m+1)＝P(m)-K(m+1)x(m+1)P(m) 式中，K和P为中间过程的递推矩阵，m为递推次数；所述递推公式矩阵P和θ的初始值设置如下： P(0)＝αI θ(0)＝ε 式中，α为数量级在10～10范围的充分大正实数，I为单位矩阵，ε取零向量； 将步骤二得到的d-q坐标系",
+          "assessment": "已披露"
+        },
+        {
+          "targetFeature": "针对最小二乘关系式建立递推最小二乘递推公式，设置递推矩阵P和参数θ初始值，将d-q轴电流与预测电压代入递推公式在线辨识定子电感和转子磁链。",
+          "referenceDisclosure": "EXPLICIT：\"1.永磁同步电机单电流传感器预测控制和参数辨识方法，其特征在于：具体包括以下步骤： 步骤一、建立永磁同步电机在d-q坐标系下的数学模型，并建立无差拍电流预测控制模型； 步骤二、利用电流传感器实时在线采集逆变器母线电流i、转子转速ω、转子位置角θ；利用逆变器的实时开关状态和和所述逆变器母线电流i重构出三相电流i、i、i，包括：根据逆变器三相开关S、S、S的开关状态组合，确定母线电流i与各相电流之间的关系；采用SVPWM七段式调制模式，在一个开关周期前半个周期内不同电压矢量作用时刻采集两次母线电流，并根据i+i+i＝0的关系，重构全部三个相电流； 将重构出的所述三相电流转换为d-q坐标系下的电流； 步骤三、将步骤二得到的d-q坐标系下的电流输入步骤一中所建立的无差拍电流预测控制模型，实时计算出下一时刻SVPWM输出电压范围内的预测电压； 步骤四、根据永磁同步电机电压方程与转矩方程，建立具有y(k)＝x(k)θ形式的最小二乘关系式，其中y(k)为系统输出序列，x(k)为系统输入序列，θ为待辨识的参数序列： icf0001 254 1000 FDA0004727322780000011.JPG drawing JPEG portrait no 式中，k为某时刻，u(k-1)为k-1时刻d轴的预测电压，u(k-1)为k-1时刻q轴的预测电压，为d轴的预测电流，为q轴的预测电流，R为定子电阻，ω为转子的电角速度，T为开关周期，L为定子电感，ψ为转子磁链； 针对所述最小二乘关系式建立以下递推公式： θ(m+1)＝θ(m)+K(m+1)[y(m+1)-x(m+1)θ(m)] icf0004 152 802 FDA0004727322780000014.JPG drawing JPEG portrait no P(m+1)＝P(m)-K(m+1)x(m+1)P(m) 式中，K和P为中间过程的递推矩阵，m为递推次数；所述递推公式矩阵P和θ的初始值设置如下： P(0)＝αI θ(0)＝ε 式中，α为数量级在10～10范围的充分大正实数，I为单位矩阵，ε取零向量； 将步骤二得到的d-q坐标系下的电流以及步骤三得到的预测电压代入递推公式，辨识出定子电感L和转子磁链ψ两个电机参数。\\n2.如权利要求1所述的方法，其特征在于：步骤一中所建立的数学模型基于以下几点假设： ①永磁同步电机的磁路特性为线性，没有磁滞、磁饱和现象； ②定子三相绕组参数值相同，角度相隔120°，且在气隙中形成的磁场为正弦分布； ③定子绕组和转子永磁体间形成的气隙均匀分布； 永磁同步电机采用表贴式结构，则所述数学模型具有以下关系： icf0005 124 517 FDA0004727322780000021.JPG drawing JPEG portrait no icf0006 128 663 FDA0004727322780000022.JPG drawing JPEG portrait no T＝1.5piψ icf0007 122 387 FDA0004727322780000023.JPG drawing JPEG portrait no 式中，u、u为d-q坐标系下定子电压；i、i为d-q坐标系下定子电流；ψ为转子磁链；R为定子电阻；L为定子电感；ω和ω分别为转子的电角速度和机械角速度；T为电磁转矩；T为负载转矩；p为电机的极对数；t为时间变量；J为负载转动惯量。\\n3.如权利要求1所述的方法，其特征在于：步骤三中所述无差拍电流预测控制模型的建立过程包括： 首先，选取k时刻作为当前时刻，建立k+1时刻电流的无差拍预测控制模型： icf0008 135 967 FDA0004727322780000031.JPG drawing JPEG portrait no icf0009 121 1000 FDA0004727322780000032.JPG drawing JPEG portrait no icf0010 123 1000 FDA0004727322780000033.JPG drawing JPEG portrait no icf0011 108 1000 FDA0004727322780000034.JPG drawing JPEG portrait no 式中，i(k",
+          "assessment": "已披露"
+        },
+        {
+          "targetFeature": "建立k+1时刻电流的无差拍预测控制模型并改进，得到最终无差拍电流预测控制模型，用于实时计算下一时刻SVPWM输出电压范围内的预测电压。",
+          "referenceDisclosure": "EXPLICIT：下的电流以及步骤三得到的预测电压代入递推公式，辨识出定子电感L和转子磁链ψ两个电机参数。\\n2.如权利要求1所述的方法，其特征在于：步骤一中所建立的数学模型基于以下几点假设： ①永磁同步电机的磁路特性为线性，没有磁滞、磁饱和现象； ②定子三相绕组参数值相同，角度相隔120°，且在气隙中形成的磁场为正弦分布； ③定子绕组和转子永磁体间形成的气隙均匀分布； 永磁同步电机采用表贴式结构，则所述数学模型具有以下关系： icf0005 124 517 FDA0004727322780000021.JPG drawing JPEG portrait no icf0006 128 663 FDA0004727322780000022.JPG drawing JPEG portrait no T＝1.5piψ icf0007 122 387 FDA0004727322780000023.JPG drawing JPEG portrait no 式中，u、u为d-q坐标系下定子电压；i、i为d-q坐标系下定子电流；ψ为转子磁链；R为定子电阻；L为定子电感；ω和ω分别为转子的电角速度和机械角速度；T为电磁转矩；T为负载转矩；p为电机的极对数；t为时间变量；J为负载转动惯量。\\n3.如权利要求1所述的方法，其特征在于：步骤三中所述无差拍电流预测控制模型的建立过程包括： 首先，选取k时刻作为当前时刻，建立k+1时刻电流的无差拍预测控制模型： icf0008 135 967 FDA0004727322780000031.JPG drawing JPEG portrait no icf0009 121 1000 FDA0004727322780000032.JPG drawing JPEG portrait no icf0010 123 1000 FDA0004727322780000033.JPG drawing JPEG portrait no icf0011 108 1000 FDA0004727322780000034.JPG drawing JPEG portrait no 式中，i(k)为k时刻d轴电流，i(k)为k时刻q轴电流，为k+1时刻d轴预测电流，为k+1时刻q轴预测电流，i为d轴参考电流，i为q轴参考电流，T为开关周期； 对上述模型进行改进得到以下最终的无差拍电流预测控制模型： icf0014 105 1000 FDA0004727322780000037.JPG drawing JPEG portrait no icf0015 88 1000 FDA0004727322780000038.JPG drawing JPEG portrait no icf0016 134 978 FDA0004727322780000039.JPG drawing JPEG portrait no icf0017 121 1000 FDA00047273227800000310.JPG drawing JPEG portrait no 式中，为k时刻d轴预测电流，为k时刻q轴预测电流，T为一个开关周期内电流更新时刻。\"",
+          "assessment": "已披露"
+        }
+      ],
+      "metrics": {
+        "coverageRate": 100,
+        "weightedCoverageRate": 100,
+        "innovationOverlap": false,
+        "combinationRequired": false,
+        "combinedCoverageRate": 100,
+        "motivationScore": "Low",
+        "combinationDocumentIds": [],
+        "motivationReason": "未提供组合结合启示",
+        "closestDocumentId": "e047a9a5-e01b-410c-81e6-b7b4826e0060",
+        "featureGapIds": []
+      },
+      "requiresHumanReview": false,
+      "riskFlags": [],
+      "reviewNote": "该文献权利要求书与说明书具体实施方式为同一技术方案，完整记载目标全部必要特征及其组合关系；公式以图片形式存在，但文字部分已明确记载各步骤、变量含义及递推关系，不影响特征认定。 材料情况：权利要求已提供；说明书/附图说明已提供。 智能体 A 提供事实，B 按规则直接分类，C 独立复核。 目标材料为专利交底书，已按技术方案特征进行辅助比对。",
+      "subtype": "X_NOVELTY",
+      "classificationReasoning": {
+        "aRelevanceReason": "",
+        "yCombinationAnalysis": {
+          "status": "NOT_EVALUATED",
+          "reason": "该文献已构成单篇新颖性X，无需进行组合分析。"
+        },
+        "unresolvedKeyIssues": []
+      },
+      "decisionAudit": {
+        "factualAnalysis": "completed",
+        "ruleRelationship": "X",
+        "verification": "yes",
+        "verifiedByThreeAgents": true
+      },
+      "judgmentPath": "X_NOVELTY",
+      "candidateCategory": "X",
+      "ruleValidation": {
+        "version": "2026-11-04-v6",
+        "status": "PASS",
+        "errors": [],
+        "dateStatus": "NOT_APPLICABLE",
+        "featureCoverageRate": 100,
+        "relationCoverageRate": 100,
+        "evidenceCompletenessRate": 100
+      },
+      "evidenceChain": {
+        "abstractScreening": "进入深度比对",
+        "abstractReason": "原报告文献直接复测",
+        "claimComparison": "已完成",
+        "fullTextVerification": "已完成",
+        "availableSections": [
+          "claims",
+          "description"
+        ]
+      }
+    },
+    {
+      "category": "A",
+      "confidence": "中",
+      "conclusion": "该文献权利要求记载表贴式永磁电机两相旋转坐标系电压方程（含d-q轴电压、电流、电角速度、转子磁链、定子电阻、定子电感），并记载利用递归最小二乘法观测器对定子电感、定子电阻和转子磁链进行在线辨识，与目标F1的d-q坐标系数学模型及F6的递推最小二乘参数辨识属于相同技术对象和相同技术手段，具有背景技术关联价值。",
+      "comparisonSummary": {
+        "similarities": "双方均针对表贴式永磁同步电机，均基于d-q轴电压方程，并采用递推/递归最小二乘法在线辨识定子电感与转子磁链。",
+        "differences": "该文献通过位置角方波注入形成两种电压状态并解耦辨识，未涉及单电流传感器母线电流采集、开关状态相电流重构、无差拍电流预测控制及SVPWM预测电压计算，辨识对象还包括定子电阻。"
+      },
+      "featureMappings": [
+        {
+          "targetFeature": "建立永磁同步电机d-q坐标系数学模型，基于表贴式结构假设给出定子电压方程与电磁转矩方程，为预测控制提供模型基础。",
+          "referenceDisclosure": "PARTIAL：括： 表贴式永磁电机在两相旋转坐标系的电压方程可表示为 icf0010 149 485 FDA0004230997490000021.JPG drawing JPEG portrait no 其中，U和U为d-q轴的电压，i和i为d-q轴的电流，ωe是电角速度，ψ为电机转子磁链，R为电机的定子电阻，L为电机定子电感； 通过向位置角信号注入一个幅值为Δθ，占空比为50％的周期性方波，根据坐标变换，新的d-q轴的电压和电流可表示为 icf0011 168 537 FDA0004230997490000022.JPG drawing JPEG portrait no icf0012 166 478 FDA0004230997490000023.JPG drawing JPEG portrait no 根据i’＝0的控制方式，实际的d-q轴电流为 icf0013 162 161 FDA0004230997490000024.JPG drawing JPEG portrait no icf0014 161 299 FDA0004230997490000025.JPG drawing JPEG portrait no 此时i和i为注入位置角信号后的d-q轴电流，i‘和i‘为注入位置角信号前的d-q轴电流，i为参考的q轴电流，Δθ为注入的位置角信号； 因此得到注入后的d-q轴电压方程为 icf0015 167 534 FDA0004230997490000026.JPG drawing JPEG portrait no\\n3.根据权利要求1所述的表贴式永磁同步电机参数辨识方法，其特征在于，步骤2的具体步骤包括： 根据非线性系统的表达式，具体为 icf0016 87 221 FDA0004230997490000027.JPG drawing JPEG portrait no y＝h(x) 其中，x是状态向量，是状态向量的导数，f、h分别是对应的函数表达式，u是控制向量，y是输出向量； 对于这样一个非线性系统，其中某一状态x，定义一个O矩阵，表示为 icf0018 133 292 FD",
+          "assessment": "部分披露"
+        },
+        {
+          "targetFeature": "利用单电流传感器采集逆变器母线电流、转子转速和转子位置角，结合逆变器实时开关状态重构三相电流。",
+          "referenceDisclosure": "NOT_FOUND：",
+          "assessment": "未披露"
+        },
+        {
+          "targetFeature": "将重构出的三相电流转换为d-q坐标系下的电流，作为无差拍电流预测控制模型的输入。",
+          "referenceDisclosure": "NOT_FOUND：",
+          "assessment": "未披露"
+        },
+        {
+          "targetFeature": "根据永磁同步电机电压方程与转矩方程建立y(k)=x(k)θ形式的最小二乘关系式，以d-q轴预测电压和预测电流构造输入输出序列。",
+          "referenceDisclosure": "PARTIAL：对于一组数据{y∈R,x∈R,i＝1,…,N}，满足y＝xθ其中，y为输出向量，x为输入向量，θ为参考向量，上标T代表向量的转置变换；",
+          "assessment": "部分披露"
+        },
+        {
+          "targetFeature": "针对最小二乘关系式建立递推最小二乘递推公式，设置递推矩阵P和参数θ初始值，将d-q轴电流与预测电压代入递推公式在线辨识定子电感和转子磁链。",
+          "referenceDisclosure": "PARTIAL：步骤4，递归最小二乘法的参数辨识：利用递归的最小二乘法观测器，根据解耦后得到的方程，实现对定子电感、定子电阻和转子磁链参数的在线辨识。",
+          "assessment": "部分披露"
+        },
+        {
+          "targetFeature": "建立k+1时刻电流的无差拍预测控制模型并改进，得到最终无差拍电流预测控制模型，用于实时计算下一时刻SVPWM输出电压范围内的预测电压。",
+          "referenceDisclosure": "NOT_FOUND：",
+          "assessment": "未披露"
+        }
+      ],
+      "metrics": {
+        "coverageRate": 0,
+        "weightedCoverageRate": 0,
+        "innovationOverlap": false,
+        "combinationRequired": true,
+        "combinedCoverageRate": 0,
+        "motivationScore": "Low",
+        "combinationDocumentIds": [],
+        "motivationReason": "未提供组合结合启示",
+        "closestDocumentId": "e047a9a5-e01b-410c-81e6-b7b4826e0060",
+        "featureGapIds": [
+          "F1",
+          "F2",
+          "F4",
+          "F5",
+          "F6",
+          "F7"
+        ]
+      },
+      "requiresHumanReview": false,
+      "riskFlags": [],
+      "reviewNote": "该文献仅涉及表贴式永磁同步电机参数辨识，采用位置角方波注入形成两种d-q轴电压状态并解耦后以递归最小二乘辨识定子电感、电阻和磁链；未涉及单电流传感器母线电流采集与相电流重构、无差拍电流预测控制及SVPWM预测电压计算，与目标方案不构成同一完整技术方案。 材料情况：权利要求已提供；说明书/附图说明已提供。 智能体 A 提供事实，B 按规则直接分类，C 独立复核。 目标材料为专利交底书，已按技术方案特征进行辅助比对。",
+      "subtype": "A_BACKGROUND",
+      "classificationReasoning": {
+        "aRelevanceReason": "该文献权利要求记载表贴式永磁电机两相旋转坐标系电压方程（含d-q轴电压、电流、电角速度、转子磁链、定子电阻、定子电感），并记载利用递归最小二乘法观测器对定子电感、定子电阻和转子磁链进行在线辨识，与目标F1的d-q坐标系数学模型及F6的递推最小二乘参数辨识属于相同技术对象和相同技术手段，具有背景技术关联价值。",
+        "yCombinationAnalysis": {
+          "status": "NOT_SUPPORTED",
+          "reason": "以e047a9a5-e01b-410c-81e6-b7b4826e0060为最接近文献时其已单篇覆盖全部必要特征，无需组合；以6e7f1367-7981-4e0f-8569-21a7770efe06为最接近文献时，其区别特征F2、F4、F7涉及单电流传感器相电流重构与无差拍预测控制，另一篇e047a9a5-e01b-410c-81e6-b7b4826e0060虽含这些特征，但两篇针对的参数辨识激励方式不同（方波注入解耦辨识与预测电压/电流递推辨识），本次范围内未发现针对相同具体技术问题将二者结合的可验证技术启示，故组合不成立。"
+        },
+        "unresolvedKeyIssues": []
+      },
+      "decisionAudit": {
+        "factualAnalysis": "completed",
+        "ruleRelationship": "A",
+        "verification": "yes",
+        "verifiedByThreeAgents": true
+      },
+      "judgmentPath": "A_BACKGROUND",
+      "candidateCategory": "A",
+      "ruleValidation": {
+        "version": "2026-11-04-v6",
+        "status": "PASS",
+        "errors": [],
+        "dateStatus": "NOT_APPLICABLE",
+        "featureCoverageRate": 0,
+        "relationCoverageRate": 0,
+        "evidenceCompletenessRate": 36.36363636363637
+      },
+      "evidenceChain": {
+        "abstractScreening": "进入深度比对",
+        "abstractReason": "原报告文献直接复测",
+        "claimComparison": "已完成",
+        "fullTextVerification": "已完成",
+        "availableSections": [
+          "claims",
+          "description"
+        ]
+      }
+    }
+  ]
+}

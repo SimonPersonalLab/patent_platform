@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>测试反馈管理</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<body>
+  <section id="login" class="login-shell">
+    <form id="login-form" class="login-card">
+      <div class="brand-mark" aria-hidden="true">评</div>
+      <p class="eyebrow">专利智能助手 · 测试运营</p><h1>反馈管理</h1>
+      <p class="muted">集中查看测试意见与截图。此工具独立运行，仅供管理员使用。</p>
+      <label for="password">管理员密码</label><input id="password" type="password" autocomplete="current-password" required maxlength="256" placeholder="输入 config.env 中的管理员密码">
+      <button id="login-button" class="primary" type="submit">进入管理页面</button>
+      <p id="login-error" class="error" role="alert"></p>
+      <p class="hint">密码配置位于本工具目录的 config.env 文件。</p>
+    </form>
+  </section>
+  <div id="workspace" hidden>
+    <header class="topbar"><div class="brand"><span class="brand-mark small" aria-hidden="true">评</span><div><strong>测试反馈管理</strong><p>专利智能助手</p></div></div><div class="header-actions"><span class="local-tag">仅本机 · 只读访问</span><button id="logout" class="quiet">退出登录</button></div></header>
+    <main>
+      <div class="page-heading"><div><p class="eyebrow">用户反馈</p><h1>听见问题，改进体验</h1><p class="muted">按类型、功能或关键词查看反馈，结合截图定位测试问题。</p></div><a id="export" href="/api/export" class="button primary">导出文字 CSV</a></div>
+      <form id="filters" class="toolbar"><div class="search"><label class="sr-only" for="query">搜索反馈</label><input id="query" maxlength="200" placeholder="搜索意见、功能模块或反馈编号"></div><label class="sr-only" for="category">反馈类型</label><select id="category"><option value="">全部类型</option><option value="bug">功能异常</option><option value="result">结果不准确</option><option value="suggestion">改进建议</option><option value="other">其他意见</option></select><button type="submit" class="primary">查询</button><button id="reset" type="button" class="quiet">重置</button></form>
+      <div class="list-heading"><p id="summary" role="status">正在读取反馈…</p><button id="refresh" class="quiet">刷新列表</button></div>
+      <p id="error" role="alert" class="error" hidden></p>
+      <section id="feedback-list" aria-label="用户反馈列表" aria-busy="false"></section>
+      <nav class="pagination" aria-label="反馈分页"><button id="prev" class="quiet">上一页</button><span id="page-info">第 1 页</span><button id="next" class="quiet">下一页</button></nav>
+      <footer>文字与截图读取自 PostgreSQL 业务库。CSV 仅包含文字，截图可在对应反馈下单独下载。</footer>
+    </main>
+  </div>
+  <dialog id="image-dialog"><div class="image-top"><span id="image-name"></span><button id="close-image" class="quiet" aria-label="关闭截图预览">关闭预览 ×</button></div><img id="large-image" alt="测试截图预览"><a id="download-image" class="button primary">下载原图</a></dialog>
+</body></html>

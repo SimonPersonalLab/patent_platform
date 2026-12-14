@@ -1,0 +1,295 @@
+@import "tailwindcss" source(none);
+/* 只扫描应用源码，避免交付包、运行产物等内容被误识别为工具类。 */
+@source "./";
+@source "../src";
+@import "tw-animate-css";
+
+@custom-variant dark {
+  &:where(.dark, .dark *) { @slot; }
+  @media (prefers-color-scheme: dark) {
+    &:not(:where(.light, .light *)) { @slot; }
+  }
+}
+
+/* 复用 Next 随附的 Geist 字体，离线环境也不需要访问外部字体服务。 */
+@font-face {
+  font-family: "Geist";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("../node_modules/next/dist/next-devtools/server/font/geist-latin.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Geist Mono";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("../node_modules/next/dist/next-devtools/server/font/geist-mono-latin.woff2") format("woff2");
+}
+
+.chat-history-scroll [data-slot="scroll-area-viewport"] > div {
+  display: block !important;
+}
+
+:root {
+  color-scheme: light dark;
+  --background: light-dark(#f7f9fc, #101722);
+  --foreground: light-dark(#16243a, #edf2fa);
+  --card: light-dark(#fff, #172230);
+  --card-foreground: var(--foreground);
+  --popover: var(--card);
+  --popover-foreground: var(--foreground);
+  --primary: light-dark(#234a78, #a9cbf7);
+  --primary-foreground: light-dark(#fff, #10223b);
+  --secondary: light-dark(#eaf0f7, #202e40);
+  --secondary-foreground: var(--foreground);
+  --muted: var(--secondary);
+  --muted-foreground: light-dark(#4d5e74, #adbed2);
+  --accent: light-dark(#e4eef9, #293c54);
+  --accent-foreground: var(--foreground);
+  --destructive: light-dark(#c50024, #ff8080);
+  --destructive-foreground: light-dark(#fff,#171717);
+  --border: light-dark(#d8e1ec, #34475e);
+  --input: light-dark(#8395ac, #6e849f);
+  --ring: light-dark(#2968b6, #92bcf3);
+  --chart-1: var(--foreground);
+  --chart-2: var(--muted-foreground);
+  --chart-3: light-dark(#808080, #999);
+  --chart-4: light-dark(#a3a3a3, #757575);
+  --chart-5: light-dark(#ccc, #555);
+  --radius: 0.5rem;
+  --sidebar: light-dark(#eef3f9, #131e2d);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--accent);
+  --sidebar-accent-foreground: var(--foreground);
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--ring);
+}
+.dark { color-scheme: dark; }
+.light { color-scheme: light; }
+
+@theme inline {
+  --animate-progress-sweep: progress-sweep 1.6s ease-in-out infinite alternate;
+  @keyframes progress-sweep {
+    from { transform: translateX(0); }
+    to { transform: translateX(200%); }
+  }
+
+  --font-sans: "Geist", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+  --font-mono: "Geist Mono", "PingFang SC", "Microsoft YaHei", monospace;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+    line-height: 1.6;
+  }
+}
+
+@layer utilities {
+  .custom-scrollbar::-webkit-scrollbar {
+    width: 4px;
+    height: 4px;
+  }
+
+  .custom-scrollbar::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .custom-scrollbar::-webkit-scrollbar-thumb {
+    @apply bg-muted-foreground/20 rounded-full;
+  }
+
+  .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+    @apply bg-muted-foreground/40;
+  }
+}
+
+/* Consistent keyboard access and compact-screen workspace layout. */
+@layer base {
+  :where(button, a, input, textarea, select, summary):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 3px;
+  }
+  button,
+  input,
+  textarea,
+  select {
+    font: inherit;
+  }
+}
+@media (max-width: 1023px) {
+  .disclosure-panels {
+    display: block !important;
+  }
+  .disclosure-panels > [data-slot="resizable-handle"] {
+    display: none;
+  }
+  .disclosure-panels > [data-slot="resizable-panel"] {
+    display: none;
+  }
+  .mobile-view-assistant > .disclosure-assistant,
+  .mobile-view-document > .disclosure-document,
+  .mobile-view-outline > .disclosure-outline {
+    display: block;
+    height: 100%;
+    width: 100%;
+    overflow: auto !important;
+  }
+}
+@media (max-width: 639px) {
+  input,
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* 工作区使用统一的品牌色、阅读字号和画布。 */
+.studio-workspace {
+  position: relative;
+  isolation: isolate;
+  color: var(--foreground);
+  background: var(--background);
+}
+.studio-welcome-mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  background: var(--accent);
+  color: var(--primary);
+  width: 3.75rem;
+  height: 3.75rem;
+  margin-block-end: 1.5rem;
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+}
+.studio-welcome h1 {
+  max-inline-size: 18em;
+  font-size: clamp(1.625rem, 3vw, 2.5rem);
+  font-weight: 650;
+  line-height: 1.35;
+  text-wrap: balance;
+}
+.studio-composer-dock { padding-top: 12px; background: var(--background); }
+.studio-composer-surface {
+  box-shadow: 0 6px 24px light-dark(#16335b0b, #0003);
+}
+.studio-composer-surface:focus-within { border-color: var(--ring); }
+.studio-message-copy {
+  font-size: 1rem;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+.studio-message-copy > * + * { margin-block-start: .75em; }
+.studio-message-copy :is(h1, h2, h3, h4, h5, h6) {
+  font-size: 1.0625rem;
+  font-weight: 650;
+  line-height: 1.45;
+}
+.studio-message-copy :is(h1, h2) { font-size: 1.1875rem; }
+.studio-message-copy :is(ul, ol) { padding-inline-start: 1.5em; }
+.studio-message-copy ul { list-style: disc; }
+.studio-message-copy ol { list-style: decimal; }
+.studio-message-copy li + li { margin-block-start: .3em; }
+.studio-message-copy a { color: var(--primary); text-decoration: underline; }
+.studio-message-copy pre { overflow-x: auto; }
+.studio-message-user .studio-message-copy { white-space: pre-wrap; }
+
+.report-canvas {
+  width: 100%;
+  max-width: 1016px;
+  margin-inline: auto;
+  padding-inline: clamp(16px, 4vw, 48px);
+  min-width: 0;
+}
+.report-canvas > .formula-editor { background: transparent; border: 0; padding: 0; gap: 1.25rem; }
+.report-canvas > .formula-editor > :is([data-slot="card-header"], [data-slot="card-content"]) { padding-inline: 0; }
+.report-canvas > .formula-editor > [data-slot="card-header"] > div h2 { font-size: clamp(1.5rem, 3vw, 1.875rem); }
+.report-canvas > [data-slot="card"] {
+  min-width: 0;
+  box-shadow: none;
+}
+.report-canvas > [data-slot="card"]:not(.formula-editor) > :is([data-slot="card-header"], [data-slot="card-content"]) {
+  min-width: 0;
+  padding-inline: clamp(12px, 3vw, 24px);
+}
+.report-canvas :is(h2,h3,p,li) { overflow-wrap: anywhere; }
+.report-canvas :is([data-slot="button"], [data-slot="textarea"], [data-slot="input"], section, details) {
+  box-shadow: none;
+}
+.report-canvas :is(input, textarea, select, button, summary, a):focus-visible,
+.studio-workspace [role="tab"]:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.report-canvas [hidden] { display: none; }
+.report-canvas > :last-child, .report-canvas > [hidden] { margin-block-end: 0; }
+.report-canvas:has(.report-input) { padding-bottom: 40px; }
+.report-input { min-width: 0; }
+.report-canvas .input-surface:has(textarea:focus-visible) {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.report-canvas .input-surface textarea:focus-visible { outline: none; }
+@media (max-width: 359px) {
+  .report-canvas { padding-inline: 12px; }
+  .report-canvas .input-surface { padding-inline: 6px; }
+  .report-canvas .input-surface [aria-label="技术方案来源"] button { padding-inline: 2px; }
+  .report-canvas .input-surface [aria-label="技术方案来源"] + button { width: 32px; padding: 0; }
+}
+@media (max-width: 639px) {
+  .studio-message { padding-block: 12px; }
+  .report-canvas [role="tablist"] { justify-content: space-between; gap: 4px; }
+}

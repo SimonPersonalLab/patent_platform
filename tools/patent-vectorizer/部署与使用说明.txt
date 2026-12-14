@@ -1,0 +1,193 @@
+专利索引补齐与标题摘要离线批量向量化工具（2026-10-21 更新）
+
+新增功能与推荐顺序
+现有部分文本索引先补齐，再执行标题摘要向量化。
+更新旧工具：复制完整工具目录覆盖程序和 vendor，保留测试电脑 config.json、progress.json、text-progress.json 及备份。
+先运行 00-补充索引配置.cmd，它会只补充 text 配置块，并备份原配置，不覆盖数据库和模型设置。
+确认 config.json 的 text.buildIndex 是测试电脑已经恢复的物理索引（迁移快照为 patents_text_v1_20261015）。
+依次运行 07 → 08 → 09 → 10 → 11 → 12 完成文本索引补齐及配置，再重启主平台。
+然后按原有 01 → 02 → 03 → 04 → 05 → 06 完成向量化及配置，再重启主平台。
+文本索引的完整说明见第九部分；文本补齐不调用 Embedding，也不要求先填写模型配置。
+
+一、用途和范围
+读取测试电脑 PostgreSQL patent_etl 库的 cnipa.patent 表，将“标题：…\n摘要：…”合成一段文字，调用公司内网 OpenAI 兼容 Embedding 接口，为每篇专利生成一个标题摘要联合向量。
+向量写入独立的 OpenSearch 语义索引 title_abstract_vector 字段。权利要求、说明书不向量化。01—06 向量入口不修改原文本索引；新增的07—12入口按现有规则补齐文本索引。本工具不修改 PostgreSQL 专利数据，不把专利批量上传到 WeKnora。
+WeKnora 中填写的模型配置不会自动传递到本工具。请在本工具 config.json 中填写相同的模型接口信息。
+工具已包含 PostgreSQL 驱动及其依赖，复用原迁移包的 Node；测试电脑无需联网安装 npm、Python、Go、Docker，也不需要管理员权限。仅需能访问公司内网模型。
+
+二、复制到测试电脑
+将 F:\PatentPlatform-Migration-20261019\tools\patent-vectorizer 整个文件夹复制到测试电脑原部署根目录的 tools 下。
+最终结构应为：
+PatentPlatform\
+  app\.env
+  runtimes\node\node.exe
+  tools\patent-vectorizer\vectorizer.cjs
+  tools\patent-vectorizer\vendor\node_modules\pg\...
+  tools\patent-vectorizer\config.json
+不要只复制 CMD；vendor 文件夹也必须完整复制。原目录没有 tools 时自行新建。
+请在测试电脑本地磁盘运行，避免全量处理期间拔出移动硬盘。
+
+三、开始前
+1. 确认 PostgreSQL 已接受连接、专利数据库已还原，OpenSearch 已启动。
+2. 构建期间停止专利导入、ETL 和元数据修改。工具不是持续同步/CDC；它通过起始总数、最大 UUID 和最大更新时间检查常见变化，不能检测所有可能的并发修改。需要稳定的数据源。
+3. 确认 OpenSearch 有足够可用空间。本工具不删除旧索引，不会通过删除原库腾空间；先用100篇观察实际大小和模型速度，再估算全量资源。向量容量取决于篇数、维度、HNSW 和元数据，不能只按原始浮点数大小估算磁盘。
+4. 嵌入模型需提供 /embeddings 接口；聊天接口 /chat/completions 不能替代它。公司服务需要对测试电脑开放对应端口。
+
+四、编辑 config.json
+打开工具目录的 config.json（如没有，复制 config.example.json 为 config.json）。保持 JSON 的英文双引号、逗号和大括号；字符串内的反斜杠需写成双反斜杠。不要将密码或完整配置截图发给别人。
+
+database：
+host、port、database、user、password 填测试电脑实际专利库连接信息。
+可参考原 app\.env 中 CNIPA_PG_HOST、CNIPA_PG_PORT、CNIPA_PG_DB、CNIPA_PG_USER、CNIPA_PG_PASSWORD。
+通常 host 为 127.0.0.1，port 为 5432，database 为 patent_etl。不要误填会话库 patent_agent。
+工具使用的表：cnipa.patent、cnipa.patent_applicant、cnipa.patent_ipc。
+可使用只读数据库账号；账号必须有上述表的读取权限。
+
+opensearch：
+url 通常为 http://127.0.0.1:9200。
+无认证时 username/password/apiKey 保持空字符串；启用认证时按实际填写。
+buildIndex 默认 patents_semantic_build_20261021_v1，为本次新建的物理索引。
+alias 默认 patents_semantic，是最后供主平台读取的语义索引别名。
+这两个名字必须不同，且不能使用原文本索引名。
+
+embedding：
+baseUrl 示例 http://10.99.100.69:8000/v1，仅示例，端口和路径需按公司接口填写。不要填到 /embeddings。
+model 填接口实际识别的模型 ID，例如 bge-m3，不能填写聊天模型名称。
+version 填稳定的版本标签，例如 bge-m3-company-v1；全量和后续查询必须使用同一个模型版本。
+apiKey 填公司要求的密钥。接口不需要认证时可留空；启用后为主平台生成的查询配置会使用 EMPTY 占位（现有主平台要求此字段非空）。若公司接口不接受该占位，请向接口提供者申请有效凭据。
+dimension 为 0 表示自动检测实际向量维度；若明确填写正整数，则必须与实际输出一致。工具不强制改变接口输出维度。
+
+batchSize 默认8，每批顺序处理，降低接口和测试电脑压力。若接口只支持单条输入，改成1；服务必须返回 OpenAI 标准 data[index].embedding 数组。
+timeoutSeconds 默认120，单次模型/OpenSearch HTTP 请求超时；retries 默认3，对网络超时、429及部分5xx按退避重试。
+超长标题摘要不会静默截断。遇到模型输入长度限制会停止并保留进度，需核实模型限制再继续；不要直接跳过错误批次。
+HTTPS 使用正常证书校验，工具不会关闭 TLS 验证。公司自签证书可通过 Node 的 NODE_EXTRA_CA_CERTS 配置可信 CA。
+
+五、依次运行六个入口
+01-检查连接.cmd
+检查数据库字段、统计源数据、连接 OpenSearch，并调用一次 Embedding 检测维度；不生成全量向量、不创建构建索引。
+如果失败，按提示检查数据库密码、端口、模型名称、接口路径、权限和认证。模型 HTTP 400/401/404 不会被反复自动重试。
+
+02-试跑100篇.cmd
+建立独立语义索引，处理接下来的最多100篇专利，保存 progress.json。处理不足100篇的小库可能直接完成。
+标题和摘要同时为空的文献计入扫描进度，但不调用模型、不写向量。
+试跑完成后检查：扫描数、向量数、空文本数是否合理，响应速度是否能接受。
+再次点击试跑入口会继续处理接下来的100篇，不会重新从第一篇开始。
+
+03-继续全量向量化.cmd
+从已确认进度继续，直到覆盖此次稳定源数据的全部记录。每个批次写入全部确认成功后才更新 UUID 游标。
+失败时窗口保留错误提示。修正连接等问题后再次运行同一入口即可继续；最后未确认的批次可能重新调用模型，但索引按专利ID覆盖，不会产生重复记录。
+按一次 Ctrl+C 可请求在当前批次确认后暂停，看到“已安全暂停”后再关闭。强制关窗也可按上次持久进度恢复，但可能重复最后一批调用。
+保持电脑唤醒并连接稳定电源。不要同时打开两个构建任务。
+
+04-查看进度.cmd
+查看 progress.json。scanned 是已确认扫描数，indexed 是向量数，empty 是空文本数，stage 为 paused/running/complete。
+只有 stage=complete 且最终数量核对成功，才算全量完成。stage=running 只是上次保存状态，不代表当前进程一定存活。
+进度文件和构建索引必须成对保留；不能只删除 progress.json 后向旧的非空索引继续写入。
+
+05-启用语义索引.cmd
+全量完成后手动执行。再次核对集群、索引 UUID、模型维度、源数据摘要和索引数量，然后原子切换 opensearch.alias。
+未完成的试跑任务不允许发布。已有旧语义别名会切到新索引，旧索引不会删除；原文本索引不变。
+同时生成 platform-vector.env，包含主平台查询需要的模型配置和密钥，不要公开此文件。
+如果 alias 名称已被物理索引占用，工具会拒绝，不会删除它。可修改 config.json 的 alias，但原任务配置身份也会改变；应在首次构建前确定好别名。如已完成，保留原任务并联系维护人员处理发布配置，不要删除旧库。
+
+06-更新主平台配置.cmd
+把 platform-vector.env 中的7个专利向量检索配置项更新到原 app\.env。会自动备份 .env，并保留数据库、聊天模型和文本索引等其他配置。
+仅在步骤05成功后执行，然后使用原脚本重启主平台。不要用这份小 env 文件整体覆盖原 app\.env。
+如果 app 不在默认目录，可在 PowerShell 显式执行：
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "实际路径\patent-vectorizer\Apply-PlatformConfig.ps1" -AppDirectory "实际路径\app"
+
+六、如何核实主平台使用了向量
+1. 确认步骤05成功、步骤06执行且主平台已重启。
+2. 在普通专利检索/问答中用有意义的技术关键词测试；布尔检索式按原设计跳过向量通道。
+3. 等待约30秒的向量就绪缓存过期；接口返回的 vectorStatus（若该入口展示）应为 ready，或查看主平台检索日志。
+4. 语义候选还会与文本索引按 patent_id 和 content_version 核对。若测试电脑只恢复了部分文本索引（迁移时曾有252,948篇快照），即使 PostgreSQL 全库都已向量化，尚未进入当前文本索引的专利也不会自动成为可展示结果。
+5. 全量向量化不等于完成文本索引回填。请先用新增07—12入口补齐并启用文本索引，使其与源数据库版本同步，再启用全库向量。
+
+七、常见问题
+- PostgreSQL no response：先恢复数据库服务，不能重新初始化已有数据目录。
+- Embedding HTTP 404：检查 baseUrl 路径，通常需 /v1，但以公司接口为准；工具只追加 /embeddings。
+- Embedding 数量/index 错误：检查是否为标准 OpenAI 兼容接口；尝试 batchSize=1。
+- bulk 部分失败：本批进度不推进。磁盘满、mapping错误等需要修复后重跑，不能忽略失败项。
+- 模型、维度、数据库或索引配置变更：工具拒绝混写。换新模型时复制工具为一个新任务目录（不复制 progress.json 及其锁），使用全新的 buildIndex 和版本标签；保留原 alias 作为发布入口。
+- 源库发生变化：稳定数据后使用新任务目录和新 buildIndex 重建；本工具不提供持续增量同步。
+- 锁提示已有PID：先确认任务是否还在运行。崩溃留下的锁会在对应进程不存在时自动清理；不要在进程仍存活时删除锁。
+- 空文本数较多：核实源数据标题摘要是否齐全，不要把空文本数误认为模型失败数。
+- 没有管理员权限：工具使用普通用户进程，不注册系统服务；确保工具和 app\.env 所在目录可写。
+
+八、验证记录与交付文件
+主程序 vectorizer.cjs、text-indexer.cjs，14个已打包的 PostgreSQL 驱动依赖（vendor\dependencies.json），00—12 CMD 入口和配置更新脚本。
+构建工具的验证包含：元数据/版本兼容、试跑后续跑、部分 bulk 失败后恢复、模型维度改变时拒绝混写、源覆盖变化时停止，以及独立真实 PostgreSQL 数据库的读取链路。
+向量工具使用独立真实 PostgreSQL 验证 SQL、JSONB、UUID 游标及时间戳；Embedding HTTP 行为通过本机模拟服务验证，包括部分失败与恢复。
+新增文本补齐使用独立真实 PostgreSQL 和原生 OpenSearch 3.9.0 验证：保留并跳过已有记录、补齐缺失记录、权利要求/说明书仍可检索、_source 不保留长正文，以及文本别名发布。主平台配置更新通过 Windows PowerShell 5.1 验证。
+公司内网模型和测试电脑的真实全库不能从开发电脑访问，因此未在此代替执行全量任务，也未对公司服务吞吐作保证。测试电脑需先执行连接检查和100篇试跑，确认实际 OpenSearch 与模型接口兼容后再全量运行。
+详细验证记录和校验清单位于迁移包 manifest 目录。
+
+九、按现有规则补齐 OpenSearch 文本索引（新增功能）
+
+9.1 保持的现有规则
+每篇专利一条记录，_id 为 PostgreSQL 的专利 UUID。
+标题、摘要、权利要求、说明书使用 cjk 分词，全部参与倒排检索；申请人使用 cjk，并保留 keyword 子字段。
+专利ID、文献号、类型、国家、IPC/CPC、content_version 为 keyword；申请日、公开日、授权日分别保留为 strict_date。
+权利要求和说明书从 _source 排除，不保存可直接返回的长正文副本；倒排索引仍占磁盘空间，并非不索引正文。
+构建时必须从 PostgreSQL 读取需要处理的专利正文。详情与证据仍回 PostgreSQL 获取。
+IPC规范化、JSON只提取文本值、申请人数组、日期规范化、content_version 的生成方式与当前主平台一致。
+与原回填 SQL 一样，CPC无关联读取来源时为 []，不会从IPC推断CPC。
+新工具会核验既有 mapping；若分词、字段类型或 _source 排除规则不一致，会停止，不能直接改变旧字段类型。
+
+9.2 config.json 的新增 text 块
+text.buildIndex：待补齐的真实物理索引名，迁移快照中为 patents_text_v1_20261015。不要填写别名。
+text.alias：主平台最终查询用的文本别名，默认 patents_text，与物理索引名不同，也不得与语义索引/别名同名。
+text.reuseExisting：默认 true，允许对已有部分索引原地补齐。既有且元数据、版本匹配的记录会跳过；缺失或过期记录按同一ID写入/覆盖。这个模式可能立即影响正在查询该物理索引的业务，建议在测试空闲时执行。
+如希望保留旧索引并另建完整索引，将 buildIndex 改为全新物理名，例如 patents_text_build_20261021_v2，并将 reuseExisting 改为 false；该模式只能从无业务别名的空索引开始，全部完成后再切换 alias。需要额外磁盘空间。
+text.batchSize：默认50，范围1—500。每批先读取元数据，通过 _mget 识别缺失或过期ID，再仅对这些ID读取权利要求和说明书。大文献较多时建议调小到10或20，减少内存占用。
+text.minFreeDiskGB：默认5，检查 OpenSearch 数据节点可用空间，低于阈值自动停止并保留进度；它不是全库容量估算。不要为继续构建盲目关闭磁盘检查。
+如监控API无权限，应给工具账号提供对应节点磁盘监控读取权限；确实由人工确认容量并另有监控时可设0跳过工具检查。
+如果出现 index_create_block_exception 或磁盘只读错误，先检查 OpenSearch 数据盘空间和水位配置。迁移包原生启动配置采用 low=12gb、high=8gb、flood_stage=4gb；默认百分比水位在大硬盘剩余空间不足一定比例时也会阻止写入。工具不会自动解除业务集群的磁盘保护。
+
+9.3 六个文本索引入口
+07-检查文本索引.cmd
+检查数据库字段、源文献总数、OpenSearch可用空间，以及目标 mapping。显示目标当前文献数。
+不调用模型，不创建已有记录的重复副本；目标不存在时仅提示运行时会创建。
+如找不到物理索引名，可在浏览器查看 http://127.0.0.1:9200/_cat/indices?v（按实际地址和认证方式调整）。
+
+08-试补100篇文本索引.cmd
+按UUID顺序扫描接下来的最多100篇，已有且匹配的记录只计入 unchanged，不重复读取长正文、不重复写入。
+若原索引覆盖了UUID最前面的部分，前100篇可能全部显示“已有匹配”，这是正常情况。工具扫描到原索引缺口时才开始补写。
+不会使用旧机器的 processed=252000 或仅按索引总数猜测续跑位置；历史任务可能存在部分写入，必须按ID确认，避免漏掉缺口。
+
+09-继续补齐文本索引.cmd
+从 text-progress.json 的已确认 UUID 继续扫描。会保留现有部分索引，补写剩余或过期记录。
+只有本批所有必要的 bulk 子请求均成功，才更新进度；单个bulk部分失败时不推进游标。重试会通过 _mget 跳过上次已成功写入的记录。
+默认请求按约8MiB拆分，超大单文档单独发送；超过95MiB停止并提示专利ID，不截断正文、不静默跳过。
+Ctrl+C可请求在当前批次确认后暂停；等待安全暂停提示，再关闭窗口。
+不会更改原索引的刷新间隔；补写时的磁盘、CPU和IO开销依文献长度而异。
+
+10-查看文本索引进度.cmd
+scanned：已确认扫描的源专利数；written：确认补写数；unchanged：已匹配跳过数。
+这三个计数按已确认窗口保存。失败窗口内已实际写入的部分记录，在续跑时可能归入 unchanged。
+因此 written 不是全库总数，也不保证等于本工具生命周期中实际发送的HTTP文档次数。
+stage=complete 才表示扫描全部源数据并核对索引总数通过。
+text-progress.json 与原向量 progress.json 分开，互不覆盖；两种任务应依次运行，避免同时抢占资源。
+
+11-启用文本索引.cmd
+全部补齐并核对源总数、目标总数、集群/索引身份后，设置 text.alias 指向本次物理索引，不删除旧索引。
+同时生成 platform-text.env，只有 OPENSEARCH_TEXT_INDEX 配置，不包含模型密钥。
+如同名alias已被另一个物理索引占用，会拒绝，不自动删除。若需变更alias，先保留任务和数据，联系维护人员核对发布配置；不要直接删索引或删进度。
+
+12-更新主平台文本配置.cmd
+备份 app\.env，仅更新 OPENSEARCH_TEXT_INDEX，保留向量、数据库、聊天模型等其他配置，然后重启主平台。
+app位于非默认目录时可执行：
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "实际路径\patent-vectorizer\Apply-PlatformConfig.ps1" -Mode Text -AppDirectory "实际路径\app"
+至此普通关键词检索可访问补齐后的文本索引，之后再按01—06补齐/启用标题摘要向量。
+
+9.4 源数据变化、数量不一致与旧正文
+执行期间停止专利ETL导入/更新/删除，保持源数据库稳定；本功能不是CDC，数量、最大ID和最大更新时间只能检测常见变化，不能识别所有未正确维护更新时间的修改。
+最终数量不一致会停止，不自动删除目标中数据库已经不存在的旧文献。
+遇到源数据变化或孤立旧文献，保留当前 text-progress.json，在新的任务目录重新扫描；需要清理旧文献时建议选择全新物理索引、reuseExisting=false，再核对发布，不能直接忽略数量错误。
+已有且匹配记录的正文因 _source 已排除，无法从 _source 再读取或比对。本工具沿用已有验证通过的索引规则，假定其历史正文索引正确；若怀疑已有记录正文丢失，使用独立新索引全量构建，而不是仅靠元数据判断修复。
+仅更新 OpenSearch mapping 不能从无正文索引变成有正文索引；对应专利必须从 PostgreSQL 重新读取正文再索引。
+
+9.5 迁移旧版本工具的文件保留规则
+复制新版程序时保留 config.json、progress.json、text-progress.json、各自的.lock（有任务运行时不要升级）及备份；不要拿 F 盘模板覆盖测试电脑已填写的数据库密码/模型密钥。
+停掉正在运行的批量任务后再升级。旧目录没有 text 配置时运行00入口自动补齐；不会修改原向量进度身份，之后仍可继续原向量任务。
+文本补齐完成不会自动重建或删除已有向量；同一模型、同一文献版本的已有向量可继续使用。

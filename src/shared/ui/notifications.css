@@ -1,0 +1,33 @@
+/* 让提示按实际高度排版，换行或展开详情后相邻提示自动让出空间。 */
+.toaster[data-sonner-toaster] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap, 8px);
+  max-height: min(60dvh, calc(100dvh - 96px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 4px;
+  pointer-events: auto;
+}
+
+.toaster[data-sonner-toaster] > [data-sonner-toast] {
+  position: relative;
+  flex: none;
+  width: 100%;
+  height: auto;
+  transform: none;
+  transition: opacity 180ms ease;
+  touch-action: pan-y;
+}
+
+.toaster[data-sonner-toaster] > [data-sonner-toast]::before,
+.toaster[data-sonner-toaster] > [data-sonner-toast]::after {
+  content: none;
+}
+
+@media (max-width: 600px) {
+  .toaster[data-sonner-toaster] {
+    width: auto;
+  }
+}

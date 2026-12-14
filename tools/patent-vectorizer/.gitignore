@@ -1,0 +1,8 @@
+config.json
+progress.json*
+platform-vector.env
+platform-text.env
+text-progress.json*
+config.json*.bak
+vendor/
+*.log
