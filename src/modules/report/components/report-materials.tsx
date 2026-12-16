@@ -19,7 +19,7 @@ type Uploads = NonNullable<ReportWorkflowContext["uploadedReferences"]>;
 function ReferenceRow({ item, fileName, byNumber, onRemove, onDate, busy }: {
   item: Publication; fileName?: string; byNumber?: boolean; onRemove: () => void; onDate?: (date: string) => void; busy: boolean;
 }) {
-  const number = patentNumberForAnalysis(item.docNumber || "", item.kind) || formatPatentPublicationNumber({ ...item, docNumber: item.docNumber || "" });
+  const number = formatPatentPublicationNumber(item);
   const title = item.title || fileName?.replace(/\.[^.]+$/, "") || number;
   return (
     <li className="flex items-center gap-2 py-3.5 text-sm">
@@ -101,7 +101,7 @@ export function ReportMaterials({
           ? "核对技术方案，选择或补充对比文献后即可生成报告。"
           : "提供技术方案和对比文献即可生成报告。"}比对完成后，可复核结果并导出 Word。
       </ReportPageHeader>
-      <div data-edit-container className="space-y-2">
+      <div className="space-y-2">
         <div className="flex flex-wrap items-center gap-2">
           <label htmlFor="report-target-solution" className="text-lg font-semibold">待比对的技术方案</label>
           <div className="ml-auto flex items-center gap-2 empty:hidden">
@@ -119,19 +119,13 @@ export function ReportMaterials({
         <Textarea id="report-target-solution" readOnly={fixedSolution} disabled={busy} value={solution} onChange={event => onSolution(event.target.value)}
           className="min-h-32 max-h-60 resize-y rounded-xl border-border bg-card p-4 leading-7 read-only:bg-card md:text-[15px]"
           placeholder={extracting ? "正在提取技术方案…" : carried ? undefined : "粘贴需要比对的方案，至少 20 字。也可导入交底书后核对正文。"} maxLength={50000} />
-        <div className="flex min-h-8 flex-wrap items-center justify-between gap-2">
-          <div data-edit-toolbar className="flex w-[100px]" />
-          {!fixedSolution && solution && <p className="min-w-0 flex-1 text-right text-xs text-muted-foreground">
-            {length < 20 ? "请补充至至少 20 字 · " : length > 50000 ? "请精简至 50,000 字以内 · " : ""}
-            {length.toLocaleString()} / 50,000 字
-          </p>}
-        </div>
+        {!fixedSolution && solution && <p className="text-right text-xs text-muted-foreground">
+          {length < 20 ? "请补充至至少 20 字 · " : length > 50000 ? "请精简至 50,000 字以内 · " : ""}
+          {length.toLocaleString()} / 50,000 字
+        </p>}
       </div>
-      <div data-edit-container className="space-y-3">
-        <div className="flex min-h-8 items-center justify-between gap-2">
-          <h3 className="text-lg font-semibold">对比文献</h3>
-          <div data-edit-toolbar className="flex" />
-        </div>
+      <div className="space-y-3">
+        <h3 className="text-lg font-semibold">对比文献</h3>
         <div className="input-surface rounded-2xl border border-input bg-card px-3 pb-4 shadow-sm sm:px-6 sm:pb-5">
           <div className="flex min-h-14 flex-wrap items-center justify-between gap-1 border-b py-2 sm:min-h-[4.25rem]">
             <div role="group" aria-label="添加对比文献方式" className="flex min-w-0 gap-1">

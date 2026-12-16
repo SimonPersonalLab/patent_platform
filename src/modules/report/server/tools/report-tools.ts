@@ -48,10 +48,10 @@ export const parseReportDisclosureTool = createTool({
   id: "parse-report-disclosure",
   description: "从交底书纯文本中提取报告所需的客观技术事实。",
   inputSchema: z.object({
-    disclosureText: z.string().trim().min(80).max(120_000),
+    disclosureText: z.string().trim().min(20).max(120_000),
   }),
   outputSchema: parsedDisclosureSchema,
-  execute: async ({ disclosureText }) => parseDisclosureText(disclosureText, { purpose: "search" }),
+  execute: async ({ disclosureText }) => parseDisclosureText(disclosureText, { purpose: "search", minimumTextLength: 20 }),
 });
 
 export const recommendReportKeywordsTool = createTool({

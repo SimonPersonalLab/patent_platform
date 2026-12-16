@@ -5,15 +5,30 @@ import { filtersFor, lexicalQuery, sourceFields } from "@/modules/patent-search/
 import type { RetrievalPlan } from "@/modules/patent-search/contracts/retrieval";
 import { operationSignal } from "@/infrastructure/operations/cancellation";
 import { normalizeKeywordGroups } from "@/modules/patent-search/domain/formula-builder";
-import { reportFeatureFormula, reportFormulaQuery, reportIpcCodes } from "../domain/report-keyword-formula";
+import { reportFeatureFormula, reportFormulaQuery, reportIpcCodes, reportKeywordGroups } from "../domain/report-keyword-formula";
 
 function keywordFeatureQuery(route: RetrievalPlan["routes"][number]) {
   if (route.searchMode === "ipc") return reportFormulaQuery(reportFeatureFormula(route));
-  const params = { keywords: route.keywords, keywordMatch: "all" as const, keywordGroups: normalizeKeywordGroups(route.keywords, route.keywordQuery?.groups || route.keywordGroups), ipcCodes: reportIpcCodes(route), searchScope: "all" as const };
+  const params = { keywords: route.keywords, keywordMatch: "all" as const, keywordGroups: normalizeKeywordGroups(route.keywords, reportKeywordGroups(route)), ipcCodes: reportIpcCodes(route), searchScope: "all" as const };
   return route.formulaMode === "manual" ? reportFormulaQuery(route.formula || "") : { bool: { must: [lexicalQuery(params)], filter: filtersFor(params) } };
 }
 
-export async function searchKeywordFeaturePage(plan: RetrievalPlan, cursor?: string, dependencies: { config?: PatentSearchConfig; request?: SearchRequest } = {}) {
+export async function searchKeywordFeaturePage(
+  plan: RetrievalPlan,
+  cursor?: string,
+  dependencies: { config?: PatentSearchConfig; request?: SearchRequest; routeIds?: readonly string[] } = {},
+) {
+  const selection = dependencies.routeIds && new Set(dependencies.routeIds);
+  const routeNames = new Map<string, string>();
+  const should = plan.routes.flatMap((route, index) => {
+    if (selection && !selection.has(route.id)) return [];
+    // 使用完整计划的索引命名，避免用户提供的 ID 和内部查询名称冲突。
+    const name = `feature-route:${index}`;
+    routeNames.set(name, route.id);
+    return [{ bool: { must: [keywordFeatureQuery(route)], _name: name } }];
+  });
+  if (!should.length || (selection && selection.size !== should.length))
+    throw new Error("请从当前检索计划中选择有效的检索路线。");
   const config = dependencies.config || getPatentSearchConfig();
   if (!config) throw new Error("未配置 OpenSearch，无法执行逐特征检索。");
   const parent = operationSignal();
@@ -21,7 +36,8 @@ export async function searchKeywordFeaturePage(plan: RetrievalPlan, cursor?: str
   // 在同一查询内对各特征取并集；同一专利只返回一次，多个命中的分数共同参与排序。
   return searchOpenSearchPatents({ browseAll: true, sortBy: "relevance", limit: 20, cursor }, config, {
     request: dependencies.request || createSearchRequest(config, signal),
-    lexicalQueryOverride: { bool: { should: plan.routes.map(keywordFeatureQuery), minimum_should_match: 1 } },
+    routeNames,
+    lexicalQueryOverride: { bool: { should, minimum_should_match: 1 } },
   });
 }
 

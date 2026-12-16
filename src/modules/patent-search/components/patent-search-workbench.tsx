@@ -19,7 +19,9 @@ import { PatentText } from "@/modules/patents/components/patent-text";
 import { PatentQuickAnalysis } from "@/modules/patents/components/patent-quick-analysis";
 import { PatentFilterDialog } from "@/modules/patent-search/components/patent-search-filters";
 import { IpcCodeBadge, IpcCodeEditor, useIpcMeanings } from "./ipc-code-editor";
+import { IpcRecommendations } from "./ipc-recommendations";
 import { patentDisplayTextLength } from "@/modules/patents/domain/patent-display-text";
+import { formatPublicationNumber } from "@/modules/patents/domain/patent-number";
 import { normalizeKeywordGroups } from "@/modules/patent-search/domain/formula-builder";
 import {
   formatKeywordExpression,
@@ -39,6 +41,7 @@ type Patent = {
   id: string;
   title: string;
   docNumber?: string;
+  country?: string;
   kind?: string;
   applicant?: string;
   appDate?: string;
@@ -99,6 +102,7 @@ export function PatentSearchWorkbench({
   errorMessage,
   busy,
   activity,
+  onGroupingChange,
   restoring,
   loadError,
   onGenerate,
@@ -112,7 +116,8 @@ export function PatentSearchWorkbench({
   results: Patent[];
   errorMessage?: string;
   busy: boolean;
-  activity: "generating" | "searching" | null;
+  activity: "generating" | "grouping" | "searching" | null;
+  onGroupingChange: (grouping: boolean) => void;
   restoring: boolean;
   loadError: boolean;
   onGenerate: (request: string) => Promise<void>;
@@ -124,6 +129,7 @@ export function PatentSearchWorkbench({
   const [formulaMode, setFormulaMode] = useState(false);
   const [formulaText, setFormulaText] = useState("");
   const [keywordText, setKeywordText] = useState("");
+  const [keywordsEdited, setKeywordsEdited] = useState(false);
   const [ipcText, setIpcText] = useState("");
   const [error, setError] = useState("");
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -131,7 +137,7 @@ export function PatentSearchWorkbench({
   const [loadedPages, setLoadedPages] = useState<PatentSearchResponse[]>([]);
   const [paging, setPaging] = useState(false);
   const [pageError, setPageError] = useState("");
-  const [grouping, setGrouping] = useState(false);
+  const grouping = activity === "grouping";
   const [conditionsCollapsed, setConditionsCollapsed] = useState(
     Boolean(snapshot && !approvalStrategy),
   );
@@ -162,6 +168,7 @@ export function PatentSearchWorkbench({
     setFormulaMode(Boolean(next.formula));
     setFormulaText(next.formula || "");
     setKeywordText(formatKeywordExpression(next));
+    setKeywordsEdited(false);
     setIpcText(next.ipcCodes.join("、"));
     setError("");
   }, [savedStrategy, conversationId]);
@@ -304,7 +311,6 @@ export function PatentSearchWorkbench({
       return;
     }
     setError("");
-    if (!formulaMode) setGrouping(true);
     try {
       let strategy = validation.data;
       const originalTerms = (savedStrategy?.keywords || []).slice().sort();
@@ -317,28 +323,31 @@ export function PatentSearchWorkbench({
         (!savedStrategy?.keywordGroups ||
           JSON.stringify(originalTerms) !== JSON.stringify(currentTerms))
       ) {
-        const response = await fetch("/api/agent/patent-search/keywords", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ keywords: strategy.keywords }),
-        });
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error || "关键词分组失败");
-        strategy = {
-          ...strategy,
-          keywordGroups: normalizeKeywordGroups(
-            strategy.keywords,
-            data.keywordGroups,
-          ),
-        };
+        onGroupingChange(true);
+        try {
+          const response = await fetch("/api/agent/patent-search/keywords", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ keywords: strategy.keywords }),
+          });
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.error || "关键词分组失败");
+          strategy = {
+            ...strategy,
+            keywordGroups: normalizeKeywordGroups(
+              strategy.keywords,
+              data.keywordGroups,
+            ),
+          };
+        } finally {
+          onGroupingChange(false);
+        }
       }
       if (!formulaMode) setKeywordText(formatKeywordExpression(strategy));
       setDraft(strategy);
       await onApply(strategy);
     } catch (error) {
       setError(error instanceof Error ? error.message : "关键词分组失败");
-    } finally {
-      setGrouping(false);
     }
   };
   const generate = async (text = request) => {
@@ -579,7 +588,10 @@ export function PatentSearchWorkbench({
                           <textarea
                             aria-label="检索关键词"
                             value={keywordText}
-                            onChange={(event) => setKeywordText(event.target.value)}
+                            onChange={(event) => {
+                              setKeywordText(event.target.value);
+                              setKeywordsEdited(true);
+                            }}
                             placeholder="例如：(新能源汽车 OR 电动汽车) AND 电池热管理 AND NOT 铅酸电池"
                             aria-describedby="patent-search-keyword-help"
                             rows={3}
@@ -588,6 +600,11 @@ export function PatentSearchWorkbench({
                         </label>
                         <IpcCodeEditor value={ipcText} onChange={setIpcText} disabled={disabled} lookup={ipcLookup} />
                       </fieldset>
+                      {keywordsEdited && !expressionError && selectedKeywords.length <= 15 && (
+                        <IpcRecommendations keywords={selectedKeywords} featureText={draft.topic || undefined}
+                          groups={effectiveDraft.keywordGroups?.map(group => group.keywords)} selected={splitTerms(ipcText)} disabled={disabled}
+                          onAdd={code => setIpcText(current => [...splitTerms(current), code].join("、"))} />
+                      )}
                       <p
                         id="patent-search-keyword-help"
                         className="mt-2 text-xs text-muted-foreground"
@@ -731,7 +748,7 @@ export function PatentSearchWorkbench({
                     <p className="break-words">
                       {applied.formula ||
                         formatKeywordExpression(applied) ||
-                        (applied.docNumber ? `公开号：${applied.docNumber}` : "已保存的检索")}
+                        (applied.docNumber ? `公开号：${formatPublicationNumber({ docNumber: applied.docNumber })}` : "已保存的检索")}
                       {round.result.strategy?.ipcCodes?.length
                         ? ` · IPC：${round.result.strategy.ipcCodes.join("、")}`
                         : ""}
@@ -753,6 +770,7 @@ export function PatentSearchWorkbench({
                   className="grid min-w-0 grid-cols-1 divide-y"
                 >
                   {shown.map((patent) => {
+                    const publicationNumber = formatPublicationNumber(patent);
                     const href = `/patents/${encodeURIComponent(patent.id)}?returnTo=patent-search${conversationId ? `&conversationId=${encodeURIComponent(conversationId)}&searchPage=${currentPage}` : ""}`;
                     return (
                       <article
@@ -770,7 +788,7 @@ export function PatentSearchWorkbench({
                             }
                             className="break-all font-medium text-primary"
                           >
-                            {patent.docNumber || "公开号未知"}
+                            {publicationNumber || "公开号未知"}
                           </Link>
                           {patent.kind && (
                             <span className="rounded bg-muted px-2 py-0.5 text-muted-foreground">
@@ -860,8 +878,7 @@ export function PatentSearchWorkbench({
                               </button>
                             )}
                             <PatentQuickAnalysis
-                              number={patent.docNumber || ""}
-                              kind={patent.kind}
+                              number={publicationNumber}
                               title={patent.title}
                             />
                             <Link

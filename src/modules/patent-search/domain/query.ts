@@ -208,6 +208,7 @@ export function lexicalQuery(params: PatentSearchParams): Json {
 export const sourceFields = [
   "patent_id",
   "doc_number",
+  "country",
   "kind",
   "title",
   "abstract",

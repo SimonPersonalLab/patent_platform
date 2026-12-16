@@ -6,6 +6,7 @@ import {
   Menu,
   FileText,
   Folder,
+  House,
   MessageSquare,
   MoreHorizontal,
   PanelLeftClose,
@@ -173,23 +174,40 @@ export function ChatSidebar({
     setMobileOpen(false);
     onNewTask(task);
   };
+  const homeLink = (
+    <Button asChild variant="ghost" size="icon">
+      <Link
+        href="/"
+        aria-label="返回首页"
+        title="返回首页"
+        onNavigate={onHome ? (event) => {
+          event.preventDefault();
+          onHome();
+        } : undefined}
+      >
+        <House aria-hidden="true" />
+      </Link>
+    </Button>
+  );
   const compactSidebar = (
     <aside className="relative z-20 flex h-full min-h-0 w-14 shrink-0 flex-col items-center overflow-hidden border-r bg-sidebar py-3">
       <Button
         variant="ghost"
         size="icon"
+        className="mb-3"
         aria-label="展开菜单"
         title="展开菜单"
         onClick={() => setCollapsed(false)}
       >
         <PanelLeftClose className="h-4 w-4 rotate-180" />
       </Button>
+      {homeLink}
       <NewTaskMenu compact disabled={disclosureBusy || reportBusy} onChoose={chooseTask} />
     </aside>
   );
   const sidebar = (
     <aside className="relative z-20 flex h-full min-h-0 w-full shrink-0 flex-col overflow-hidden border-r bg-sidebar">
-      <div className="flex h-16 shrink-0 items-center justify-between border-b px-4">
+      <div className="flex h-16 shrink-0 items-center border-b px-4 md:pr-2">
         {searchOpen ? (
           <label className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg border bg-card px-2 focus-within:ring-2 focus-within:ring-ring">
             <Search className="size-4 shrink-0 text-muted-foreground" />
@@ -207,23 +225,17 @@ export function ChatSidebar({
               className="w-full min-w-0 bg-transparent text-sm outline-none" />
           </label>
         ) : (
-          <Link
-            href="/"
-            aria-label="专利助手，返回首页"
-            title="返回首页"
-            onNavigate={onHome ? (event) => {
-              event.preventDefault();
-              onHome();
-            } : undefined}
-            className="flex min-h-11 items-center gap-2.5 rounded-lg text-base font-semibold hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-2"
-          >
-            <span aria-hidden="true" className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary">
-              <FileText className="h-4 w-4 text-primary-foreground" />
-            </span>
-            <span>专利助手</span>
-          </Link>
+          <>
+            <div className="mr-auto flex items-center gap-2 whitespace-nowrap">
+              <span aria-hidden="true" className="flex size-8 items-center justify-center rounded-lg bg-primary">
+                <FileText className="size-4 text-primary-foreground" />
+              </span>
+              <span className="text-base font-semibold leading-5">专利助手</span>
+            </div>
+            {homeLink}
+          </>
         )}
-        <Button ref={searchButton} type="button" variant="ghost" size="icon" className="ml-auto shrink-0"
+        <Button ref={searchButton} type="button" variant="ghost" size="icon"
           aria-label={searchOpen ? "关闭搜索" : "搜索历史记录"} title={searchOpen ? "关闭搜索" : "搜索历史记录"}
           aria-expanded={searchOpen}
           onClick={() => { setQuery(""); setSearchOpen(!searchOpen); }}>
@@ -299,8 +311,8 @@ export function ChatSidebar({
                         ((item.type === "report" || item.hasSearchSnapshot) && (onOpenReport || mode === "report")) ? (
                           <button
                             disabled={
-                              (folder === "disclosure" && disclosureBusy) ||
-                              (folder === "report" && reportBusy)
+                              ((inlineHistory || folder === "disclosure") && disclosureBusy) ||
+                              ((inlineHistory || folder === "report") && reportBusy)
                             }
                             onClick={() => {
                               if (folder === "disclosure" && onOpenDisclosure)

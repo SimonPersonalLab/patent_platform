@@ -8,6 +8,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { isOperationAbort, useCancellableOperation } from "@/shared/hooks/use-cancellable-operation";
 import { patentNumberForAnalysis } from "../domain/patent-number";
 import type { PatentAnalysisData } from "./analysis-workflow";
+import { AnalysisMarkdown } from "@/modules/patents/components/analysis-markdown";
 
 export function PatentQuickAnalysis({ number, kind, title, disabled = false }: { number: string; kind?: string; title: string; disabled?: boolean }) {
   const [open, setOpen] = useState(false);
@@ -48,8 +49,8 @@ export function PatentQuickAnalysis({ number, kind, title, disabled = false }: {
       {analysis && <div className="space-y-4">
         {analysis.meta.processingMode === "batched" && <AlertMessage>全文请求超出模型上下文，已完成 {analysis.meta.batchCount} 批解析并统一归并。</AlertMessage>}
         {analysis.meta.truncated && <AlertMessage tone="warning">本次仅解析部分正文，结果受已分析材料范围限制。</AlertMessage>}
-        {analysis.result.technicalOverview && <section className="rounded-lg bg-muted/40 p-4"><h4 className="mb-2 font-medium">技术概述</h4><p className="whitespace-pre-wrap break-words text-sm leading-7">{analysis.result.technicalOverview}</p></section>}
-        {([ ["技术领域", analysis.result.technicalField], ["技术问题", analysis.result.technicalProblem], ["技术方案", analysis.result.technicalSolution], ["技术效果", analysis.result.technicalEffect] ] as const).map(([label, text]) => <section key={label}><h4 className="mb-2 font-medium">{label}</h4><p className="whitespace-pre-wrap break-words text-sm leading-7">{text || "现有材料未明确记载"}</p></section>)}
+        {analysis.result.technicalOverview && <section className="min-w-0 rounded-lg bg-muted/40 p-4"><h4 className="mb-2 font-medium">技术概述</h4><AnalysisMarkdown className="text-sm leading-7">{analysis.result.technicalOverview}</AnalysisMarkdown></section>}
+        {([ ["技术领域", analysis.result.technicalField], ["技术问题", analysis.result.technicalProblem], ["技术方案", analysis.result.technicalSolution], ["技术效果", analysis.result.technicalEffect] ] as const).map(([label, text]) => <section key={label} className="min-w-0"><h4 className="mb-2 font-medium">{label}</h4><AnalysisMarkdown className="text-sm leading-7">{text || "现有材料未明确记载"}</AnalysisMarkdown></section>)}
       </div>}
     </DialogContent>
   </Dialog>;

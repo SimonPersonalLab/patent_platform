@@ -23,8 +23,9 @@ import {
   KeywordEditor,
 } from "./guided/keyword-editor";
 import { DocumentPreview } from "./guided/document-preview";
+import { MaterialUploadDialog } from "./guided/material-upload-dialog";
 import { MaterialStatusBanner, type MaterialProgress } from "./guided/material-status-banner";
-import { ProblemFindingContent } from "./guided/problem-finding-content";
+import { SolutionFindings } from "./guided/problem-finding-content";
 import { RevisionContent } from "./guided/revision-content";
 import { reflowDisclosureProse } from "@/modules/disclosure/domain/prose-layout";
 import { isSectionImpactReminder } from "@/modules/disclosure/domain/dependencies";
@@ -47,7 +48,6 @@ import {
   ImagePlus,
   Loader2,
   Plus,
-  Paperclip,
   Sparkles,
 } from "lucide-react";
 import { toast } from "@/shared/ui/sonner";
@@ -62,12 +62,14 @@ import {
   sectionLabels,
   type DisclosureTask,
   type DisclosureState,
+  type MaterialTarget,
   type SectionKey,
 } from "@/modules/disclosure/contracts";
 import {
   inspectTechnicalSolution,
   getUserTechnicalSolution,
 } from "@/modules/disclosure/domain/technical-solution-policy";
+import { findDisclosureSuggestion } from "@/modules/disclosure/domain/chapter-policy";
 import {
   writingSteps,
   getDisclosureWritingStep,
@@ -157,6 +159,8 @@ export function DisclosureGuidedWorkspace({
     setGenerationDirections({});
   }, [task?.id]);
   const [keywords, setKeywords] = useState<Keywords>([]);
+  const [activeCheck, setActiveCheck] = useState<DisclosureAction | null>(null);
+  const [termFeedback, setTermFeedback] = useState("");
   const [captions, setCaptions] = useState<Record<string, string>>({});
   const [imageOffsets, setImageOffsets] = useState<Record<string, number>>({});
   const imageCursor = useRef<number | null>(null);
@@ -181,9 +185,10 @@ export function DisclosureGuidedWorkspace({
     readDisclosureResponse(await operation.request(url, init));
   const [cancellingTask, setCancellingTask] = useState(false);
   const commandInFlight = useRef<string | null>(null);
+  const tableChangePending = useRef(false);
   const [panel, setPanel] = useState<DisclosureTool | null>(null);
   const content = useRef<HTMLElement>(null);
-  const materialInput = useRef<HTMLInputElement>(null);
+  const [uploadingTargets, setUploadingTargets] = useState<MaterialTarget[]>();
   const solutionImageInput = useRef<HTMLInputElement>(null);
   const solutionTail = useRef<HTMLTextAreaElement>(null);
   const inFlight = useRef(false);
@@ -193,6 +198,10 @@ export function DisclosureGuidedWorkspace({
   const operationBusy = busy || cancellingTask || operation.cancelling || task?.status === "running";
   const materialBlocksEditing = !!task && !extractionStepReady(task.state, step, materialProgress);
   const working = operationBusy || materialBlocksEditing;
+  const lockedTargets = materialPending ? materialProgress?.progress?.targets : undefined;
+  const fieldDisabled = (section: SectionKey) => uploadingTargets
+    ? uploadingTargets.includes(section)
+    : !!working || !!lockedTargets?.includes(section);
   const draft = {
     sections: {
       ...sections,
@@ -207,6 +216,14 @@ export function DisclosureGuidedWorkspace({
     })),
     writingStep: step,
   };
+  // 自动保存未锁定的输入时，不把编辑器自动排版的差异写回正在提取的章节。
+  if (task && lockedTargets) {
+    for (const target of lockedTargets) {
+      if (target === "images") continue;
+      Object.assign(draft.sections, { [target]: task.state.sections[target] });
+      if (target === "technicalSolution") draft.solutionBlocks = blocksFor(task.state);
+    }
+  }
   const hasUnplacedImages = task?.state.images.some((image, index) =>
     image.section !== "techBackground" && imageOffsets[image.id] === undefined &&
     imageTextAnchor({ ...image, caption: captions[image.id] ?? image.caption }, index, draft.sections.technicalSolution) === undefined,
@@ -237,6 +254,7 @@ export function DisclosureGuidedWorkspace({
     setTasks(data.items);
   };
   const applyTask = (next: DisclosureTask) => {
+    setTermFeedback("");
     if (activeId.current !== next.id) { setRevisionMode(false); setChapterRevisionMode({}); setOptimizationFeedback(null); }
     if (activeId.current !== next.id && next.state.materialExtractionIssue)
       setError(next.state.materialExtractionIssue.message);
@@ -493,7 +511,7 @@ export function DisclosureGuidedWorkspace({
   }, [draftKey, dirty, working, saving, active]);
   useEffect(() => {
     const beforeUnload = (event: BeforeUnloadEvent) => {
-      if (latest.current.draftKey === savedKey(latest.current.task)) return;
+      if (!tableChangePending.current && latest.current.draftKey === savedKey(latest.current.task)) return;
       // 保存尚未完成时避免刷新直接丢弃草稿；通常自动保存后不会出现提示。
       void autosaveRef.current();
       event.preventDefault();
@@ -511,6 +529,7 @@ export function DisclosureGuidedWorkspace({
   }, []);
   const run = async (
     action: (current: DisclosureTask) => Promise<DisclosureTask>,
+    preserveDraft = false,
   ) => {
     if (savePromise.current && !(await savePromise.current)) return;
     if (inFlight.current || operationBusy) return;
@@ -527,7 +546,12 @@ export function DisclosureGuidedWorkspace({
         setTask(current);
       }
       const next = await action(current);
-      applyTask(next);
+      // 按范围上传只创建后台任务，等待响应时未勾选的输入框仍可编辑。
+      if (preserveDraft) {
+        latest.current.task = next;
+        setTask(next);
+        if (!embedded) window.history.replaceState(null, "", `/disclosure?id=${next.id}`);
+      } else applyTask(next);
       void refreshList().catch(() => {});
       return next;
     } catch (err) {
@@ -621,10 +645,28 @@ export function DisclosureGuidedWorkspace({
     finally { setCancellingTask(false); }
   };
   const perform = async (input: DisclosureAction) => {
-    await run(async (current) => {
-      if (dirty) current = await save(current);
-      return post(current, input);
-    });
+    const checking = input.action === "explain-terms" || input.action === "check-images";
+    const changesTable = input.action === "paste-table" || input.action === "remove-table";
+    if (changesTable && tableChangePending.current) {
+      toast.info("上一张表格仍在保存，请稍后重试。");
+      return;
+    }
+    if (changesTable) tableChangePending.current = true;
+    if (checking) setActiveCheck(input);
+    try {
+      const next = await run(async (current) => {
+        // 等待之前的自动保存后，按最新草稿和已提交的版本重新判定是否需要保存。
+        return post(await save(current), input);
+      });
+      if (input.action === "paste-table" && next) toast.success("已将表格添加到本章末尾。");
+      if (input.action === "explain-terms" && next) {
+        const reply = next.state.messages.at(-1);
+        if (reply?.role === "assistant") setTermFeedback(reply.text);
+      }
+    } finally {
+      if (changesTable) tableChangePending.current = false;
+      if (checking) setActiveCheck(null);
+    }
   };
   const nextStep = async () => {
     const draft = {
@@ -645,7 +687,7 @@ export function DisclosureGuidedWorkspace({
         step + 1,
       );
       current = await save(current, step + 1);
-      if (checkSolution) current = await post(current, { action: "check-solution" });
+      if (checkSolution && !materialPending) current = await post(current, { action: "check-solution" });
       return current;
     });
   };
@@ -672,7 +714,7 @@ export function DisclosureGuidedWorkspace({
       return post(current, { action: "optimize-solution" });
     });
     if (!next) return;
-    const optimized = next.state.suggestions.some((item) => item.section === "technicalSolution");
+    const optimized = findDisclosureSuggestion(next.state, "technicalSolution");
     const failures = next.state.issues.filter((item) => item.section === "technicalSolution" && /语言优化|语言和格式优化|核心技术方案的生成或改写|问题检测工具暂未完成|英文缩写提取暂未完成/.test(item.message)).map((item) => item.message);
     setOptimizationFeedback([optimized ? "已生成语言优化建议，请查看并选择是否采用。" : failures.length ? "本次部分处理未完成，不能据此确认技术方案无需修改。" : `${optimizationNotNeeded} AI 优化内容仅供参考。`, ...failures].join(" "));
   };
@@ -707,7 +749,7 @@ export function DisclosureGuidedWorkspace({
       });
     });
     if (!next) return;
-    if (next.state.suggestions.some((item) => item.section === section)) {
+    if (findDisclosureSuggestion(next.state, section)) {
       setGenerationSection(null);
       return;
     }
@@ -727,7 +769,7 @@ export function DisclosureGuidedWorkspace({
     setMaterialStatus({ taskId, progress });
     setMaterialPollRevision((previous) => previous + 1);
   };
-  const upload = async (file: File) => {
+  const upload = async (file: File, targets?: MaterialTarget[]) => {
     const currentStep = latest.current.draft.writingStep;
     const isTechnicalImage = /\.(?:png|jpe?g)$/i.test(file.name);
     if (currentStep !== 0 && !([1, 2].includes(currentStep) && isTechnicalImage)) {
@@ -738,10 +780,16 @@ export function DisclosureGuidedWorkspace({
     const insertionOffset = imageCursor.current;
     let imageWarnings: string[] = [];
     let staged=false;
+    setUploadingTargets(targets);
+    if (targets && !(await flushDraft())) {
+      setUploadingTargets(undefined);
+      return;
+    }
     const next = await run(async (current) => {
-      current = await save(current);
+      if (!targets) current = await save(current);
       const form = new FormData();
       form.set("file", file);
+      for (const target of targets || []) form.append("targets", target);
       if (currentStep === 2 && isTechnicalImage) form.set("textOffset", String(Math.min(insertionOffset ?? current.state.sections.technicalSolution.length, current.state.sections.technicalSolution.length)));
       form.set("baseVersion", String(current.version));
       commandInFlight.current = uuidv4();
@@ -756,7 +804,8 @@ export function DisclosureGuidedWorkspace({
         trackMaterial(current.id, data.materialJob);
       }
       return data.task;
-    });
+    }, !!targets);
+    setUploadingTargets(undefined);
     if (!next) return;
     if (staged) { toast.success("已上传附件，正在后台提取内容"); return; }
     if (imageWarnings.length) toast.warning(imageWarnings.join("；"));
@@ -815,11 +864,13 @@ export function DisclosureGuidedWorkspace({
           const snapshot=latest.current, next=response.task as DisclosureTask;
           if (snapshot.task?.id !== id || next.version < snapshot.task.version) return;
           if(!terminal && importedVersion===next.version) return;
+          const keepLocal = (section: SectionKey) =>
+            snapshot.draft.sections[section] !== snapshot.task!.state.sections[section];
           const merged={...next.state.sections};
           for(const section of sectionKeys) {
-            if(snapshot.draft.sections[section] !== snapshot.task.state.sections[section]) Object.assign(merged,{[section]:snapshot.draft.sections[section]});
+            if(keepLocal(section)) Object.assign(merged,{[section]:snapshot.draft.sections[section]});
           }
-          const keepBlocks=snapshot.draft.sections.technicalSolution!==snapshot.task.state.sections.technicalSolution;
+          const keepBlocks=keepLocal("technicalSolution");
           const currentStep=snapshot.draft.writingStep;
           applyTask(next);
           setSections(merged);
@@ -859,25 +910,23 @@ export function DisclosureGuidedWorkspace({
       return current;
     });
   };
-  // 重新提取：clearError 区分“重新提取附件”（清空旧错误）与“重试后续提取”（保留提示）。
-  const reextractMaterial = async (clearError: boolean) => {
+  const retryMaterial = async () => {
     const id = task?.id;
     if (!id) return;
+    const targets = materialProgress?.progress?.targets;
+    setUploadingTargets(targets);
     try {
+      if (targets && !(await flushDraft())) return;
       await requestJson(`/api/agent/disclosures/${id}/upload`, {
         method: "PATCH",
       });
       if (activeId.current !== id) return;
-      trackMaterial(id, { status: "pending" });
-      if (clearError) setError("");
+      trackMaterial(id, { status: "pending", progress: materialProgress?.progress });
+      setError("");
     } catch (error) {
-      setError(
-        error instanceof Error
-          ? error.message
-          : clearError
-            ? "重新提取失败，请稍后再试"
-            : "重试请求失败，请稍后再试",
-      );
+      setError(error instanceof Error ? error.message : "重试请求失败，请稍后再试");
+    } finally {
+      setUploadingTargets(undefined);
     }
   };
   const cancelMaterialExtraction = async () => {
@@ -893,19 +942,18 @@ export function DisclosureGuidedWorkspace({
   const openSection = (section: SectionKey, value?: string) => {
     setPanel(null);
     setStep(sectionStep(section));
-    if (value !== undefined) {
+    if (value !== undefined && !fieldDisabled(section)) {
       setSections((prev) => ({ ...prev, [section]: value }));
       if (section === "technicalSolution")
         setBlocks([{ id: "solution", content: value }]);
     }
   };
   const updateSection = (section: SectionKey, value: string) => {
+    if (fieldDisabled(section)) return;
     setSections((prev) => ({ ...prev, [section]: value }));
     setError("");
   };
-  const suggestion = task?.state.suggestions.find(
-    (patch) => patch.section === "technicalSolution",
-  );
+  const suggestion = task ? findDisclosureSuggestion(task.state, "technicalSolution") : undefined;
   const inlineFigure = (id: string) => (
     <InlineFigure
       task={task}
@@ -921,6 +969,8 @@ export function DisclosureGuidedWorkspace({
         else notifyCursorRequired();
       }}
       onRemove={() => void perform({ action: "remove-image", imageId: id })}
+      checking={activeCheck?.action === "check-images" && (!activeCheck.imageId || activeCheck.imageId === id)}
+      onCheck={() => void perform({ action: "check-images", imageId: id })}
     />
   );
   const solutionSuggestion = () => (
@@ -968,7 +1018,7 @@ export function DisclosureGuidedWorkspace({
     <UndoOptimizationButton
       task={task}
       section={section}
-      disabled={!!working}
+      disabled={fieldDisabled(section)}
       dirty={dirty}
       onUndo={() => {
         if (section === "technicalSolution") setOptimizationFeedback(null);
@@ -980,7 +1030,7 @@ export function DisclosureGuidedWorkspace({
     <SectionEditor
       section={section}
       value={sections[section]}
-      disabled={!!working}
+      disabled={fieldDisabled(section)}
       minHeight={minHeight}
       onChange={(value) => updateSection(section, value)}
     />
@@ -993,7 +1043,7 @@ export function DisclosureGuidedWorkspace({
       section={section}
       task={task}
       value={sections[section]}
-      disabled={!!working}
+      disabled={fieldDisabled(section)}
       dirty={dirty}
       revisionVisible={!!chapterRevisionMode[section]}
       minHeight={minHeight}
@@ -1001,6 +1051,8 @@ export function DisclosureGuidedWorkspace({
         setChapterRevisionMode((prev) => ({ ...prev, [section]: !prev[section] }))
       }
       onChange={(value) => updateSection(section, value)}
+      onPasteTable={tableRows => void perform({ action: "paste-table", section, tableRows })}
+      onRemoveTable={tableId => void perform({ action: "remove-table", section, tableId })}
       onUndo={() => void perform({ action: "undo-optimization", section })}
     />
   );
@@ -1010,7 +1062,7 @@ export function DisclosureGuidedWorkspace({
       section={section}
       currentText={sections[section]}
       feedback={chapterOptimizationFeedback}
-      disabled={!!working}
+      disabled={fieldDisabled(section)}
       dirty={dirty}
       onAccept={() => void perform({ action: "accept", section })}
     />
@@ -1021,7 +1073,7 @@ export function DisclosureGuidedWorkspace({
       <GenerationDirectionInput
         section={section}
         direction={generationDirections[section] || ""}
-        disabled={!!working}
+        disabled={fieldDisabled(section)}
         onDirectionChange={(value) =>
           setGenerationDirections((previous) => ({
             ...previous,
@@ -1048,37 +1100,14 @@ export function DisclosureGuidedWorkspace({
         }
         onBack={onExit ? () => void exit() : undefined}
         backDisabled={!!working}
-        actions={
-          <>
-            {step === 0 && (
-              <>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={!!working}
-                  onClick={() => materialInput.current?.click()}
-                >
-                  <Paperclip className="size-4" aria-hidden="true" />
-                  上传材料
-                </Button>
-                <input
-                  ref={materialInput}
-                  type="file"
-                  accept=".doc,.docx,.pdf,.png,.jpg,.jpeg"
-                  aria-label="上传交底书材料"
-                  className="hidden"
-                  disabled={!!working}
-                  onChange={(event) => {
-                    const file = event.target.files?.[0];
-                    event.target.value = "";
-                    if (file) void upload(file);
-                  }}
-                />
-              </>
-            )}
-          </>
-        }
+        actions={step === 0 && (
+          <MaterialUploadDialog
+            sections={draft.sections}
+            hasImages={!!task?.state.images.length}
+            disabled={!!working || materialPending || !!uploadingTargets}
+            onUpload={(file, targets) => void upload(file, targets)}
+          />
+        )}
       />
       <WorkflowSteps
         label="交底书撰写步骤"
@@ -1115,12 +1144,13 @@ export function DisclosureGuidedWorkspace({
           <h2 className="text-xl font-semibold">{writingSteps[step]}</h2>
           <MaterialStatusBanner
             step={step}
-            progress={materialProgress}
-            pending={materialPending}
+            progress={uploadingTargets
+              ? {status:"pending", progress:{phase:"upload",targets:uploadingTargets}}
+              : materialProgress}
+            pending={materialPending || !!uploadingTargets}
             working={!!working}
             editingBlocked={materialBlocksEditing}
-            onReextract={() => void reextractMaterial(true)}
-            onRetry={() => void reextractMaterial(false)}
+            onRetry={() => void retryMaterial()}
             onCancel={() => void cancelMaterialExtraction()}
           />
           {step === 0 && (
@@ -1145,7 +1175,7 @@ export function DisclosureGuidedWorkspace({
                   <Input
                     id={`basic-${field}`}
                     placeholder={field === "technicalField" ? "本发明创造技术方案所属技术领域为……" : undefined}
-                    disabled={!!working}
+                    disabled={fieldDisabled(field)}
                     maxLength={limits[field]}
                     value={sections[field]}
                     onChange={(event) =>
@@ -1154,7 +1184,7 @@ export function DisclosureGuidedWorkspace({
                   />
                 </div>
               ))}
-              <fieldset className="sm:col-span-2" disabled={!!working}>
+              <fieldset className="sm:col-span-2" disabled={fieldDisabled("applicationType")}>
                 <legend className="mb-3 text-sm font-medium">申请类型</legend>
                 <div className="flex flex-wrap gap-6">
                   {(["发明", "实用新型"] as const).map((type) => (
@@ -1190,7 +1220,7 @@ export function DisclosureGuidedWorkspace({
                 <Sparkles aria-hidden="true" />
                 {sections.techBackground.trim() ? "AI 优化" : "AI 生成初稿"}
               </Button>
-              <Button variant="outline" size="sm" disabled={!!working} onClick={() => solutionImageInput.current?.click()}><ImagePlus aria-hidden="true" />添加背景图片</Button>
+              <Button variant="outline" size="sm" disabled={!!working} onClick={() => solutionImageInput.current?.click()}><ImagePlus aria-hidden="true" />上传图片</Button>
               {(task?.state.images || []).filter(image => image.section === "techBackground").map(image => <div key={image.id}>{inlineFigure(image.id)}</div>)}
               <input ref={step === 1 ? solutionImageInput : undefined} type="file" accept=".png,.jpg,.jpeg" className="hidden" onChange={event => {
                 const file = event.target.files?.[0];
@@ -1230,6 +1260,7 @@ export function DisclosureGuidedWorkspace({
                   >
                     <label htmlFor="solution-editor" className="text-sm font-medium">方案描述</label>
                     <SolutionInlineEditor id="solution-editor" text={draft.sections.technicalSolution} disabled={!!working} renderImage={inlineFigure} tailRef={solutionTail}
+                      onPasteTable={tableRows => void perform({ action: "paste-table", section: "technicalSolution", tableRows })}
                       images={(task?.state.images || []).flatMap((image, imageIndex) => {
                         if (image.section === "techBackground") return [];
                         const offset = Math.min(draft.sections.technicalSolution.length, imageOffsets[image.id] ?? imageTextOffset({ ...image, caption: captions[image.id] ?? image.caption }, imageIndex, draft.sections.technicalSolution));
@@ -1248,6 +1279,7 @@ export function DisclosureGuidedWorkspace({
                         })));
                         setBlocks([{ id: "solution", content: newText }]);
                       }} />
+                    <p className="text-xs text-muted-foreground">可单独粘贴 Word 或 Excel 表格，表格将放在本章末尾。</p>
                     <Button
                       variant="outline"
                       className="text-foreground"
@@ -1264,7 +1296,8 @@ export function DisclosureGuidedWorkspace({
                 )}
                 {solutionSuggestion()}
               </div>
-              {task && <DisclosureSectionTables state={task.state} section="technicalSolution" />}
+              {task && <DisclosureSectionTables state={task.state} section="technicalSolution" disabled={!!working}
+                onRemove={revisionMode ? undefined : tableId => void perform({ action: "remove-table", section: "technicalSolution", tableId })} />}
               <div className="flex flex-wrap gap-2">
                 <Button
                   type="button"
@@ -1325,24 +1358,17 @@ export function DisclosureGuidedWorkspace({
                   }}
                 />
               </div>
-              {solutionCheckFailure && <AlertMessage tone="error">{solutionCheckFailure}</AlertMessage>}
-              {!!solutionIssues.length && (
-                <AlertMessage tone="warning"><details>
-                  <summary className="cursor-pointer text-sm font-medium">
-                    方案问题检测（提示仅供参考）（{solutionIssues.length}）
-                  </summary>
-                  <ul className="mt-3 list-disc space-y-2 ps-5 text-sm">
-                    {solutionIssues.map(text => <li key={text}><ProblemFindingContent message={text} /></li>)}
-                  </ul>
-                  {task?.state.problemDetection && task.state.problemDetection.sections.technicalSolution !== blocks.map((block) => block.content).join("\n") && <p className="mt-3 text-xs">技术方案已修改，以上历史检测结果可能已过时，请重新检测。</p>}
-                </details></AlertMessage>
-              )}
+              {solutionCheckFailure && <AlertMessage inline tone="error">{solutionCheckFailure}</AlertMessage>}
+              <SolutionFindings issues={solutionIssues}
+                stale={!!task?.state.problemDetection && task.state.problemDetection.sections.technicalSolution !== draft.sections.technicalSolution} />
               <KeywordEditor
                 keywords={keywords}
                 disabled={!!working}
                 canExtract={blocks.some((block) => block.content.trim())}
+                extracting={activeCheck?.action === "explain-terms"}
+                feedback={dirty ? "" : termFeedback}
                 onExtract={() => void perform({ action: "explain-terms" })}
-                onChange={setKeywords}
+                onChange={next => { setTermFeedback(""); setKeywords(next); }}
               />
             </>
           )}
@@ -1364,7 +1390,7 @@ export function DisclosureGuidedWorkspace({
                     <Button
                       variant="outline"
                       className="text-foreground"
-                      disabled={!!working}
+                      disabled={fieldDisabled(field)}
                       onClick={() => void optimizeChapter(field)}
                     >
                       <Sparkles aria-hidden="true" />
@@ -1430,7 +1456,7 @@ export function DisclosureGuidedWorkspace({
               </span>
             )}
           </div>
-          {(operationBusy || saving) && (
+          {!uploadingTargets && (operationBusy || saving) && (
             <Button variant="outline" onClick={() => void cancelRunning()} disabled={cancellingTask || operation.cancelling}>
               {cancellingTask || operation.cancelling ? "取消中…" : "取消处理"}
             </Button>
@@ -1468,6 +1494,7 @@ export function DisclosureGuidedWorkspace({
         load={load}
         newTask={newTask}
         perform={perform}
+        activeCheck={activeCheck}
         openSection={openSection}
       />
     </div>

@@ -1,81 +1,42 @@
-import { NextRequest, NextResponse } from "next/server";
-import { generateKeywords } from "../../../../src/modules/patent-search/server/services/keyword-recommendation/service"; // 导入服务
+import { NextRequest } from "next/server";
+import { z } from "zod";
+import { generateKeywords } from "@/modules/patent-search/server/services/keyword-recommendation/service";
+import { rankExpansions } from "@/modules/patent-search/server/services/keyword-recommendation/evidence";
 
 export const dynamic = "force-dynamic";
+const input = z.object({
+  coreKeyword: z.string().trim().min(1).max(100),
+  desiredCount: z.number().int().min(1).max(30).default(5),
+  featureText: z.string().trim().max(2000).optional(),
+});
 
-// 处理 POST 请求（一次性返回 JSON）
-export async function POST(request: NextRequest) {
+async function recommend(body: unknown, signal: AbortSignal) {
+  const parsed = input.safeParse(body);
+  if (!parsed.success) return Response.json({ error: "请检查核心关键词和推荐数量。" }, { status: 400 });
+  const { coreKeyword, desiredCount, featureText } = parsed.data;
   try {
-    const body = await request.json();
-    const { coreKeyword, desiredCount } = body;
-
-    // 参数验证
-    if (!coreKeyword) {
-      return NextResponse.json(
-        { error: "核心关键词是必需的" },
-        { status: 400 },
-      );
-    }
-
-    // 设置默认值
-    const count = desiredCount || 5;
-
-    // 直接生成关键词
-    const result = await generateKeywords({
-      coreKeyword,
-      desiredCount: count,
-    });
-
-    const recommendations = Object.values(result).flat();
-    return NextResponse.json({
-      success: true,
-      data: {
-        coreKeyword,
-        desiredCount: count,
-        recommendations,
-        groups: result,
-      },
-    });
-  } catch (error) {
-    console.error("关键词推荐 API 处理错误:", error);
-    return NextResponse.json({ error: "服务器内部错误" }, { status: 500 });
+    const model = await generateKeywords(parsed.data).catch(() => undefined);
+    const candidates = Object.entries(model || {}).flatMap(([relation, words]) =>
+      words.map((term: string) => ({ term, relation })));
+    const ranked = await rankExpansions([coreKeyword], featureText || "", candidates, signal);
+    if (!model && !ranked.length) throw new Error();
+    const groups: Record<string, string[]> = { similarTerms: [], coordinateTerms: [], upperConcepts: [],
+      lowerConcepts: [], englishTerms: [], abbreviations: [], relatedTerms: [] };
+    for (const { relation, term } of ranked) groups[relation === "RELATED" ? "relatedTerms" : relation].push(term);
+    return Response.json({ success: true, data: {
+      coreKeyword, desiredCount, groups, recommendations: ranked.slice(0, desiredCount).map(item => item.term),
+      evidence: Object.fromEntries(ranked.map(item => [item.term, item.evidence])),
+    } });
+  } catch {
+    return Response.json({ error: "关联词推荐暂不可用。" }, { status: signal.aborted ? 499 : 502 });
   }
 }
 
-// 处理 GET 请求
+export async function POST(request: NextRequest) {
+  return recommend(await request.json().catch(() => null), request.signal);
+}
+
 export async function GET(request: NextRequest) {
-  try {
-    const searchParams = request.nextUrl.searchParams;
-    const coreKeyword = searchParams.get("keyword");
-    const desiredCount = Number(searchParams.get("count")) || 5;
-
-    if (!coreKeyword) {
-      return NextResponse.json(
-        {
-          error:
-            "缺少必要参数。请使用格式：/api/report/keyword-recommendation?keyword=智能座舱&count=5",
-        },
-        { status: 400 },
-      );
-    }
-
-    const result = await generateKeywords({
-      coreKeyword,
-      desiredCount,
-    });
-
-    const recommendations = Object.values(result).flat();
-    return NextResponse.json({
-      success: true,
-      data: {
-        coreKeyword,
-        desiredCount,
-        recommendations,
-        groups: result,
-      },
-    });
-  } catch (error) {
-    console.error("关键词推荐 API 处理错误:", error);
-    return NextResponse.json({ error: "服务器内部错误" }, { status: 500 });
-  }
+  const params = request.nextUrl.searchParams;
+  return recommend({ coreKeyword: params.get("keyword"), desiredCount: Number(params.get("count") || 5) }, request.signal);
 }

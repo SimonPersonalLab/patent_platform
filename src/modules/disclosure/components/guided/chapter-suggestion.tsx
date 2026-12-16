@@ -5,6 +5,7 @@ import {
   type DisclosureTask,
   type SectionKey,
 } from "@/modules/disclosure/contracts";
+import { findDisclosureSuggestion, isTableReferencePatch } from "../../domain/chapter-policy";
 import { DisclosureOptimizationBasis } from "../disclosure-optimization-basis";
 import { RevisionContent } from "./revision-content";
 
@@ -33,7 +34,7 @@ export function ChapterSuggestion({
   dirty: boolean;
   onAccept: () => void;
 }) {
-  const patch = task?.state.suggestions.find((item) => item.section === section);
+  const patch = task && findDisclosureSuggestion(task.state, section);
   if (!patch) {
     if (
       feedback?.taskId !== task?.id ||
@@ -108,7 +109,7 @@ export function SolutionSuggestion({
   dirty: boolean;
   onAccept: () => void;
 }) {
-  if (!suggestion) return null;
+  if (!suggestion || isTableReferencePatch(suggestion)) return null;
   return (
     <section
       className="space-y-3 rounded-lg border bg-muted/40 p-4"

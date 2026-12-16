@@ -280,10 +280,15 @@ const searchPatentsStep = createStep({
       inputData.retrievalPlan ||
       buildRetrievalPlan(inputData.disclosure, strategy);
     const formula = z.string().trim().min(1).max(2000).parse(inputData.generatedFormula);
-    parsePatentFormula(formula);
+    const expression = parsePatentFormula(formula);
     // 只执行用户确认的表达式，不再叠加关键词、IPC 条件或多路补充召回。
-    const result = await searchPatents({ formula, sortBy: "relevance", limit: 10, offset: 0 });
-    const items = result.items.slice(0, 10).map((item) => ({ ...item, retrievalRouteIds: ["confirmed-formula"] }));
+    const result = await searchPatents({
+      formula, sortBy: "relevance", limit: 10, offset: 0,
+      ...(expression.type === "or" ? { traceFormulaGroups: true } : {}),
+    });
+    const items = result.items.slice(0, 10).map((item) => ({
+      ...item, retrievalRouteIds: item.retrievalRouteIds?.length ? item.retrievalRouteIds : ["confirmed-formula"],
+    }));
     return {
       ...inputData,
       retrievalPlan: plan,

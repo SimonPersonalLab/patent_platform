@@ -3,9 +3,8 @@ import { readFile } from "fs/promises";
 import { join } from "path";
 import AdmZip from "adm-zip";
 import { formatEvaluationSummary } from "../../../domain/evaluation-summary";
+import { reportBodyParagraphs } from "../../../domain/report-body";
 import { formatReportReference } from "../../../domain/report-reference-format";
-
-
 
 export async function generateReportDocumentFromTemplate(
   data: ReportData,
@@ -53,7 +52,6 @@ export async function generateReportDocumentFromTemplate(
     提案等级: proposalGrade,
     授权前景: authorizationProspect,
     用途前景: usageProspect,
-    结论: conclusion,
   };
 
   for (const [placeholder, value] of Object.entries(replacements)) {
@@ -66,6 +64,11 @@ export async function generateReportDocumentFromTemplate(
     documentXml = documentXml.replace(pattern, () => escapedValue);
   }
 
+  // 模板把结论占位符拆到多个文本节点中，末尾还含一个空段。保留原标签，正文逐段排版。
+  documentXml = documentXml.replace(/<w:tc\b[^>]*>[\s\S]*?<\/w:tc>/g, cell => {
+    if (cell.replace(/<[^>]+>/g, "").trim() !== "结论：{{结论}}") return cell;
+    return cell.replace(/<w:p\b[\s\S]*<\/w:p>/, () => wordParagraph("结论：") + bodyParagraphs(conclusion));
+  });
   documentXml = processSearchResults(documentXml, searchResults);
 
   zip.addFile("word/document.xml", Buffer.from(documentXml, "utf-8"));
@@ -85,9 +88,7 @@ function processSearchResults(
       const cells = [
         wordParagraph(category),
         referenceLines.map(line => wordParagraph(line, { after: 120 })).join(""),
-        comparison.map((text, index) => wordParagraph(text, {
-          after: index < comparison.length - 1 ? 240 : 0,
-        })).join("") || "<w:p/>",
+        bodyParagraphs(comparison.join("\n")) || "<w:p/>",
       ];
       let cell = 0;
       return row.replace(/(<w:tc><w:tcPr>[\s\S]*?<\/w:tcPr>)[\s\S]*?(<\/w:tc>)/g,
@@ -96,12 +97,22 @@ function processSearchResults(
   });
 }
 
-function wordParagraph(text: string, { after = 0 } = {}) {
+function bodyParagraphs(text: string) {
+  return reportBodyParagraphs(text).map(line => wordParagraph(line.text, { indent: line.indent })).join("");
+}
+
+function wordParagraph(text: string, { after = 0, indent }: { after?: number; indent?: boolean } = {}) {
+  // 以百分之一行、百分之一字符指定段后半行和首行两字符。440 缇对应模板的 11 磅正文字号。
+  const properties = indent === undefined
+    ? `<w:spacing w:after="${after}"/>`
+    : '<w:spacing w:before="0" w:after="120" w:afterLines="50"/>' + (indent
+      ? '<w:ind w:firstLine="440" w:firstLineChars="200"/><w:jc w:val="both"/>'
+      : '<w:jc w:val="left"/>');
   const runProperties = '<w:rPr><w:rFonts w:hint="eastAsia"/><w:color w:val="000000"/></w:rPr>';
   const runs = text.split(/\r?\n/).map(line =>
     '<w:r>' + runProperties + '<w:t xml:space="preserve">' + escapeXml(line) + '</w:t></w:r>',
   ).join("<w:r><w:br/></w:r>");
-  return '<w:p><w:pPr><w:spacing w:after="' + after + '"/></w:pPr>' + runs + '</w:p>';
+  return '<w:p><w:pPr>' + properties + '</w:pPr>' + runs + '</w:p>';
 }
 
 function escapeXml(text: string): string {

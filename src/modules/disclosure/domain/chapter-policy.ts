@@ -13,6 +13,16 @@ export const isUserChapterSection = (
 ): section is UserChapterSection =>
   (userChapterSections as readonly string[]).includes(section);
 
+/** 附表标记只用于材料引文定位，不能当成可替换正文的优化稿。 */
+export function isTableReferencePatch(patch: ModelResult["patches"][number]) {
+  return withoutTableMarkers(patch.content) !== patch.content;
+}
+
+/** 浏览和采用旧版本建议时遵循同一规则，跳过历史遗留的提取补丁。 */
+export function findDisclosureSuggestion(state: DisclosureState, section: SectionKey) {
+  return state.suggestions.find(patch => patch.section === section && !isTableReferencePatch(patch));
+}
+
 export function getUserChapter(
   state: DisclosureState,
   section: UserChapterSection,

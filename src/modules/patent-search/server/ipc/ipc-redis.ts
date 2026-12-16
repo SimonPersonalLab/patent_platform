@@ -3,14 +3,20 @@ import type { IpcMeanings } from "../../contracts/ipc";
 import { IpcDiagnosticError, ipcFailureCode } from "./diagnostics";
 
 type MeaningReader = { hmget(key: string, ...fields: string[]): Promise<(string | null)[]> };
-let connection: { url: string; client: Redis } | undefined;
+type RedisState = {
+  connection?: { url: string; client: Redis };
+  catalog?: { key: string; expires: number; entries: Promise<IpcEntry[]> };
+};
+const shared = globalThis as typeof globalThis & { patentIpcRedis?: RedisState };
+const state = shared.patentIpcRedis ??= {};
 
 function getRedis(): Redis {
   if ((process.env.CLASSIFICATION_STORE || "redis") !== "redis")
     throw new IpcDiagnosticError("IPC_STORE_INVALID");
   const url = process.env.REDIS_URL;
   if (!url) throw new IpcDiagnosticError("IPC_REDIS_NOT_CONFIGURED");
-  if (!connection || connection.url !== url) {
+  const { connection } = state;
+  if (!connection || connection.url !== url || connection.client.status === "end") {
     connection?.client.disconnect();
     const offlineBuild = process.env.IPC_OFFLINE_VECTOR_BUILD === "1";
     const client = new Redis(url, {
@@ -21,7 +27,8 @@ function getRedis(): Redis {
     });
     // 连接错误由查询调用者处理，不在日志中暴露连接地址或认证信息。
     client.on("error", () => undefined);
-    connection = { url, client };
+    state.connection = { url, client };
+    return client;
   }
   return connection.client;
 }
@@ -91,15 +98,24 @@ function hierarchyPath(code: string, entries: Map<string, IpcDictionaryEntry>) {
   return path;
 }
 
-let catalog: { key: string; expires: number; entries: Promise<IpcEntry[]> } | undefined;
 
 export function readIpcCatalog(): Promise<IpcEntry[]> {
   const hash = process.env.IPC_REDIS_KEY || "classifications:ipc";
-  const key = JSON.stringify([process.env.REDIS_URL, process.env.CLASSIFICATION_STORE, hash]);
+  const version = process.env.IPC_DICTIONARY_VERSION?.trim();
+  const key = JSON.stringify([process.env.REDIS_URL, process.env.CLASSIFICATION_STORE, hash, version]);
+  const { catalog } = state;
   if (catalog?.key === key && catalog.expires > Date.now()) return catalog.entries;
-  const entries = loadIpcCatalog(hash).catch(error => { throw new IpcDiagnosticError(ipcFailureCode(error, "redis")); });
-  catalog = { key, expires: Date.now() + 300_000, entries };
-  void entries.catch(() => { if (catalog?.entries === entries) catalog = undefined; });
+  const entries = loadIpcCatalog(hash).then(async fresh => {
+    if (catalog?.key !== key) return fresh;
+    // HSCAN 遍历次序可能变化。内容未变就保留原对象，让文字索引和向量继续复用。
+    const previous = await catalog.entries;
+    if (previous.length !== fresh.length) return fresh;
+    const byCode = new Map(previous.map(item => [item.code, item.text]));
+    return fresh.every(item => byCode.get(item.code) === item.text) ? previous : fresh;
+  }).catch(error => { throw new IpcDiagnosticError(ipcFailureCode(error, "redis")); });
+  // 只对显式声明为不可变版本的字典免除定期全量扫描。
+  state.catalog = { key, expires: version ? Infinity : Date.now() + 300_000, entries };
+  void entries.catch(() => { if (state.catalog?.entries === entries) state.catalog = undefined; });
   return entries;
 }
 

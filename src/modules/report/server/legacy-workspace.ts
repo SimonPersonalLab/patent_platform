@@ -2,22 +2,26 @@ import { z } from "zod";
 import type { ConversationRecord } from "../../conversations/server/service";
 import { parsedDisclosureSchema } from "../../disclosure/contracts/parsed";
 import { retrievalPlanSchema } from "../../patent-search/contracts/retrieval";
+import { featureHistoryFields } from "../../patent-search/domain/feature-history";
 import { searchStrategyFieldsSchema } from "../../patent-search/contracts/agent";
 import { parsePatentNumber } from "../../patents/domain/patent-number";
 import { reportPatentSchema, type ReportWorkflowContext } from "../contracts";
 import type { ReportTaskRecord } from "./task-service";
+import { featureResultSources, filterResultSources, resultFilterSchema } from "../domain/result-sources";
 
 const formulaSnapshot = z.object({
-  formula: z.string().min(1), keywords: z.array(z.string()),
+  formula: z.string().min(1).nullable(), keywords: z.array(z.string()),
   ipcList: z.array(z.object({ code: z.string(), name: z.string() })).default([]),
   keywordGroups: z.array(z.object({ keywords: z.array(z.string()), operator: z.enum(["AND", "OR"]) })).optional(),
   featureSearch: z.object({
     disclosure: parsedDisclosureSchema.optional(), retrievalPlan: retrievalPlanSchema.optional(),
+    resultFilter: resultFilterSchema.optional(),
   }).optional(),
   confirmed: z.boolean().optional(), total: z.number().optional(), offset: z.number().optional(),
   results: z.array(z.object({
     id: z.string(), title: z.string(), publicationNumber: z.string(), applicant: z.string().default(""),
     publicationDate: z.string().default(""), abstract: z.string().default(""),
+    retrievalRouteIds: z.array(z.string()).optional(),
   })).default([]),
 });
 const searchSnapshot = z.object({
@@ -44,17 +48,32 @@ export function legacyReportTask(row: LegacyConversation): (ReportTaskRecord & {
     const data = parsed.data;
     state.disclosure = data.featureSearch?.disclosure ?? state.disclosure;
     state.retrievalPlan = data.featureSearch?.retrievalPlan;
-    state.generatedFormula = data.formula;
-    state.ipcDescriptions = Object.fromEntries(data.ipcList.map(item => [item.code, item.name]));
+    if (!data.formula && !state.retrievalPlan) return null;
+    let fields;
+    const scope = data.featureSearch?.resultFilter;
+    const plan = state.retrievalPlan;
+    let allowed: Set<string> | undefined;
+    try {
+      if (plan) {
+        // 编辑器保留原计划，搜索条件对应当前快照实际查询的范围。
+        allowed = new Set(filterResultSources(featureResultSources(plan), scope ?? {}).map(source => source.id));
+        if (!allowed.size) return null;
+        fields = featureHistoryFields({ ...plan, routes: plan.routes.filter(route => allowed!.has(route.id)) }, data.ipcList);
+      } else fields = data;
+    }
+    catch { return null; }
+    state.generatedFormula = fields.formula ?? undefined;
+    state.ipcDescriptions = Object.fromEntries(fields.ipcList.map(item => [item.code, item.name]));
     state.strategy = {
-      topic: (state.disclosure.inventionName || row.title).slice(0, 300), keywords: data.keywords,
-      ipcCodes: data.ipcList.map(item => item.code), keywordGroups: data.keywordGroups,
+      topic: (state.disclosure.inventionName || row.title).slice(0, 300), keywords: fields.keywords,
+      ipcCodes: fields.ipcList.map(item => item.code), keywordGroups: fields.keywordGroups,
       keywordMatch: "all", sortBy: "relevance", limit: 20, explanation: "",
     };
-    if (data.results.length || data.confirmed) {
+    if (data.results.length || data.confirmed || scope) {
       const items = data.results.map(item => {
         const number = parsePatentNumber(item.publicationNumber);
-        return { ...item, docNumber: number?.digits ?? item.publicationNumber, kind: number?.kind ?? "",
+        const retrievalRouteIds = item.retrievalRouteIds?.filter(id => allowed?.has(id)).map(id => id + ":keyword");
+        return { ...item, retrievalRouteIds, docNumber: number?.digits ?? item.publicationNumber, kind: number?.kind ?? "",
           pubDate: item.publicationDate, ipcCodes: [] };
       });
       state.searchResult = { items, total: data.total ?? items.length, offset: data.offset ?? 0, limit: 20 };

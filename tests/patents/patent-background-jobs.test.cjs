@@ -196,6 +196,20 @@ function fixture() {
   };
 }
 
+test("旧解析任务从著录信息恢复完整公开号，上传文件仍显示原文件名", async () => {
+  const f = fixture();
+  Object.assign(f.entries[0], {
+    name: "224582269",
+    payload: { number: "224582269" },
+    prepared: { input: { bibliographicData: "公开号：224582269；类型：U；申请人：示例" } },
+    analysis: { fileName: "224582269" },
+  });
+  const view = await f.api.getAnalysisJob("owner", f.job.id);
+  assert.equal(view.items[0].name, "CN224582269U");
+  assert.equal(view.data.analyses[0].fileName, "CN224582269U");
+  assert.equal(view.items[1].name, "专利1.pdf");
+});
+
 test("失败重试跳过完成项并复用已提取正文，任务不绑定原始请求", async () => {
   assert.equal(PATENT_JOB_TIMEOUT_MS, 300000);
   const f = fixture();

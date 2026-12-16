@@ -5,6 +5,7 @@ import {
   traceStage,
 } from "@/infrastructure/observability/process-trace";
 import { getVisionModelConfig } from "@/infrastructure/ai/vision-model-config";
+import { replaceDocxMaterialTables, type DocxTableRenderer } from "../../material-docx-tables";
 import { readDocxStructure } from "./docx-structure";
 import {
   recognizeDisclosurePage,
@@ -18,19 +19,43 @@ const imageCache = new Map<
   { expires: number; result: ReturnType<typeof disclosurePageSchema.parse> }
 >();
 
+const compact = (text: string) => text.normalize("NFKC").replace(/\s/g, "");
+
+// 整页识别会重复原生文字。图示和仅出现在页面中的额外文字仍需保留。
+function pageSupplements(
+  blocks: Awaited<ReturnType<typeof extractMultimodalDisclosure>>["sourceBlocks"],
+  nativeText: string,
+  hasTables: boolean,
+) {
+  const original = compact(nativeText);
+  return blocks.flatMap((block) => {
+    if (block.origin === "native_text") {
+      if (!hasTables) return [];
+      const text = block.text.split(/\r?\n/).filter(line => !original.includes(compact(line))).join("\n");
+      return text ? [{ ...block, text }] : [];
+    }
+    if (block.origin === "vision_observation") return [block];
+    return original.includes(compact(block.text)) ? [] : [block];
+  });
+}
+
 /** DOCX 普通文字、原生表格不经过 Office/PDF，也不依赖视觉模型配置。 */
 export async function extractDirectDocx(
   input: { fileName: string; buffer: Buffer; cacheScope?: string },
   dependencies: {
     read?: typeof readDocxStructure;
+    renderTable?: DocxTableRenderer;
     recognize?: typeof recognizeDisclosurePage;
     pages?: typeof extractMultimodalDisclosure;
   } = {},
 ) {
   const material = await traceStage("upload.docx_structure", () =>
-    Promise.resolve((dependencies.read || readDocxStructure)(input.buffer)),
+    Promise.resolve((dependencies.read || readDocxStructure)(input.buffer, !!dependencies.renderTable)),
   );
   assertOperationActive();
+  // 写作正文用附表标记定位，原始单元格、坐标和图示仍完整保存在 sourceBlocks。
+  const tableText = dependencies.renderTable && replaceDocxMaterialTables(material, dependencies.renderTable);
+  const nativeText = tableText ?? material.text;
   const warnings = [...material.warnings];
   const sourceLimitations = [
     "DOCX 正文及原生表格直接读取，来源按段落和单元格定位，不生成或推断页码。表格坐标及合并范围用于理解结构，不属于原文引用。",
@@ -53,20 +78,11 @@ export async function extractDirectDocx(
           "DOCX 含复杂绘图或无法直接还原的对象，已使用页面补充识别；来源中已区分原生文字、视觉转录与图示描述。",
           ...visual.warnings.slice(0, 8),
         ];
-        if (visual.warnings.length) {
-          // 页面补充不完整时，以直接读取的完整正文为底稿，不能因某页文字层短而丢弃已读取内容。
-          const normalized = material.text.normalize("NFKC").replace(/\s/g, "");
-          const sourceBlocks = [
-            ...material.sourceBlocks,
-            ...visual.sourceBlocks.filter(
-              (block) =>
-                block.origin !== "native_text" &&
-                !normalized.includes(
-                  block.text.normalize("NFKC").replace(/\s/g, ""),
-                ),
-            ),
-          ];
-          const text = sourceBlocks.map((block) => block.text).join("\n\n");
+        if (visual.warnings.length || tableText) {
+          // 原生表格或不完整的页面识别都需保留直接读取的正文作为底稿。
+          const extra = pageSupplements(visual.sourceBlocks, material.text, !!tableText);
+          const sourceBlocks = [...material.sourceBlocks, ...extra];
+          const text = [nativeText, ...extra.map(block => block.text)].filter(Boolean).join("\n\n");
           if (text.length > 120000)
             throw new Error("DOCX 正文及视觉补充超过12万字，请拆分后上传。");
           return {
@@ -93,7 +109,7 @@ export async function extractDirectDocx(
       `尚未完整识别的视觉内容：${material.visualReasons.join("、")}。不得据此推断不存在附图或遗漏内容。`,
     );
     return {
-      text: material.text,
+      text: nativeText,
       sourceBlocks: material.sourceBlocks,
       warnings,
       sourceLimitations,
@@ -186,8 +202,9 @@ export async function extractDirectDocx(
       }
     }),
   );
-  const sourceBlocks = [...material.sourceBlocks, ...results.flat()];
-  const text = sourceBlocks.map((block) => block.text).join("\n\n");
+  const extra = results.flat();
+  const sourceBlocks = [...material.sourceBlocks, ...extra];
+  const text = [nativeText, ...extra.map(block => block.text)].filter(Boolean).join("\n\n");
   if (text.length > 120000)
     throw new Error("DOCX 正文及附图识别文本超过12万字，请拆分后上传。");
   if (images.length)

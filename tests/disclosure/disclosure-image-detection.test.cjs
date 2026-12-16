@@ -66,10 +66,12 @@ function service(responses = [], env = {}) {
       "@langchain/core/runnables": {
         RunnableSequence: {
           from: (steps) => ({
-            invoke: async (input) => {
+            invoke: async (input, { signal }) => {
               messages.push(steps[0](input));
               // 未特别指定类型的旧测试样例均表示工程结构图。
-              const response = responses.shift();
+              const next = responses.shift();
+              if (next instanceof Error) throw next;
+              const response = typeof next === "function" ? await next(signal) : next;
               return response ? { imageType: "engineering", ...response } : response;
             },
           }),
@@ -227,7 +229,7 @@ test("merged review retains evidence fields and labels bounded text as truncated
   assert.equal(data.truncated, true);
   assert.equal(data.caption, "图1");
 });
-function route() {
+function route(failure) {
   const calls = { format: 0, review: 0 };
   const detection = {
     isWhiteBackground: true,
@@ -244,6 +246,7 @@ function route() {
       {
         detectImageProperties: async (input) => {
           calls.format++;
+          if (failure) throw failure;
           return input.caption === undefined
             ? detection
             : {
@@ -336,6 +339,137 @@ test("invalid API input is rejected before any visual model call", async () => {
   assert.equal(response.status, 400);
   assert.equal(r.calls.format, 0);
   assert.equal(r.calls.review, 0);
+});
+
+function visionSettings(t, settings = {}) {
+  for (const [key, value] of Object.entries({
+    AI_RUNTIME_PROFILE: "standard", AI_VISION_TIMEOUT_MS: "100",
+    AI_VISION_RETRY_TIMEOUT_MS: "500", AI_DISCLOSURE_TIMEOUT_MS: "5000",
+    ...settings,
+  })) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+  }
+}
+const validImage = {
+  isWhiteBackground: true, isBlackLines: true, isLineDrawing: true,
+  reason: "线条清晰", review: { status: "passed", summary: "图文一致", detectedLabels: ["A1"], issues: [] },
+};
+const imageInput = { imageUrl: "data:image/png;base64,AA==", caption: "图1", technicalSolution: "A1 为温度开关。" };
+
+test("真实视觉 SDK 收到 504 后只补做一次，保留图片且使用快速视觉参数", async t => {
+  visionSettings(t, {
+    OPENAI_VISION_MODEL: "qwen3.6", OPENAI_VISION_URL: "http://vision.invalid/v1", OPENAI_VISION_API_KEY: "fixture",
+    AI_VISION_TIMEOUT_MS: "2000", AI_VISION_RETRY_TIMEOUT_MS: "2500",
+    QWEN_THINKING_MODE: "auto", QWEN_THINKING_PARAMETER: "chat_template_kwargs",
+  });
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(String(url), "http://vision.invalid/v1/chat/completions");
+    const body = JSON.parse(init.body);
+    requests.push(body);
+    if (requests.length === 1) return Response.json({ error: { message: "gateway timeout" } }, { status: 504 });
+    return Response.json({
+      id: "fixture", object: "chat.completion", created: 0, model: body.model,
+      choices: [{ index: 0, message: { role: "assistant", content: JSON.stringify({ ...validImage, imageType: "engineering" }) }, finish_reason: "stop" }],
+    });
+  });
+  const { detectImageProperties } = require("../../src/modules/disclosure/server/services/image-detection/service.ts");
+  const result = await detectImageProperties(imageInput);
+  assert.equal(result.pass, true);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[0].messages[1], requests[1].messages[1]);
+  assert.match(requests[1].messages[0].content, /重新检测/);
+  assert.equal(requests[0].chat_template_kwargs.enable_thinking, false);
+});
+
+test("视觉调用卡住时中止首轮，仅补做一次，沿用原图与技术方案并采用补做结果", async t => {
+  visionSettings(t);
+  let signal;
+  const s = service([first => { signal = first; return new Promise(() => {}); }, validImage]);
+  const result = await s.detectImageProperties(imageInput);
+  assert.equal(signal.aborted, true);
+  assert.equal(s.messages.length, 2);
+  assert.deepEqual(s.messages[0][1].content, s.messages[1][1].content);
+  assert.match(s.messages[1][0].content, /重新检测/);
+  assert.equal(s.configurations.at(-1).timeout, 500);
+  assert.ok(s.configurations.every(config => config.maxRetries === 0));
+  assert.equal(result.review.detectedLabels[0], "A1");
+  assert.equal(result.pass, true);
+});
+
+test("限流、连接错误与无效格式可恢复，认证失败和超出上传大小不重试、不返回原文", async t => {
+  visionSettings(t);
+  for (const failure of [Object.assign(new Error(), { status: 429 }), new Error("ECONNRESET"), {}]) {
+    const s = service([failure, validImage]);
+    assert.equal((await s.detectImageProperties(imageInput)).pass, true);
+    assert.equal(s.messages.length, 2);
+  }
+  for (const [status, message] of [[401, /认证或权限/], [413, /压缩图片/]]) {
+    const s = service([Object.assign(new Error("sensitive-source"), { status }), validImage]);
+    await assert.rejects(s.detectImageProperties(imageInput), error => {
+      assert.equal(error.name, "ImageDetectionError");
+      assert.match(error.message, message);
+      assert.doesNotMatch(error.message, /sensitive-source/);
+      return true;
+    });
+    assert.equal(s.messages.length, 1);
+  }
+});
+
+test("连续超时通过图片 API 返回可操作的提示，慢速部署不重复发送超时任务", async t => {
+  visionSettings(t);
+  const timeout = new Error("request timed out: sensitive-source");
+  for (const [profile, expected] of [["standard", 2], ["slow", 1]]) {
+    process.env.AI_RUNTIME_PROFILE = profile;
+    const s = service([timeout, timeout, validImage]);
+    const failure = await s.detectImageProperties(imageInput).catch(error => error);
+    assert.equal(s.messages.length, expected);
+    const api = route(failure);
+    const response = await api.POST(api.request(imageInput));
+    assert.equal(response.status, 504);
+    const body = await response.json();
+    assert.match(body.error, /响应超时.*重试/);
+    assert.doesNotMatch(body.error, /sensitive-source/);
+  }
+});
+
+test("视觉排队不消耗单次模型时限，独立图片不继承检索准备时限", async t => {
+  visionSettings(t, { AI_VISION_MAX_CONCURRENT: "1", SEARCH_PREPARATION_TIMEOUT_MS: "100" });
+  const { withVisionCapacity } = require("../../src/infrastructure/ai/model-concurrency.ts");
+  const s = service([validImage]);
+  const other = withVisionCapacity(new AbortController().signal, () => new Promise(resolve => setTimeout(resolve, 150)));
+  const result = await s.detectImageProperties(imageInput);
+  await other;
+  assert.equal(result.pass, true);
+  assert.equal(s.messages.length, 1);
+  assert.doesNotMatch(s.messages[0][0].content, /本次为重新检测/);
+});
+
+test("同批图片共用截止时间，保留已成功的结果，排队过期和用户取消均不发起新调用", async t => {
+  visionSettings(t, { AI_VISION_MAX_CONCURRENT: "1", AI_VISION_TIMEOUT_MS: "1000", AI_DISCLOSURE_TIMEOUT_MS: "200" });
+  const { withImageDetectionBudget } = require("../../src/modules/disclosure/server/services/image-detection/attempt.ts");
+  const { runCancellableOperation } = require("../../src/infrastructure/operations/cancellation.ts");
+  const s = service([validImage, () => new Promise(() => {}), validImage]);
+  await withImageDetectionBudget(async () => {
+    const first = await s.detectImageProperties(imageInput);
+    await Promise.all([
+      assert.rejects(s.detectImageProperties(imageInput), /响应超时/),
+      assert.rejects(s.detectImageProperties(imageInput), /排队超时/),
+    ]);
+    assert.equal(first.pass, true);
+    assert.equal(s.messages.length, 2);
+  });
+  const controller = new AbortController();
+  const cancelled = service([() => { controller.abort(); return new Promise(() => {}); }, validImage]);
+  await assert.rejects(runCancellableOperation("test", "cancel-image", () =>
+    cancelled.detectImageProperties(imageInput), { signal: controller.signal }), { name: "OperationCancelledError" });
+  assert.equal(cancelled.messages.length, 1);
+  assert.equal((await s.detectImageProperties(imageInput)).pass, true);
 });
 
 test("internal format and review fields are never returned as user explanations", async () => {

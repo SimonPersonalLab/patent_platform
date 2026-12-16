@@ -89,11 +89,15 @@ const patent = {
 
 test("按公开号精确查询，使用数据库正文解析且重复号码只解析一次", async () => {
   const api = route([patent]);
-  const response = await api.post(["cn224582269u", "CN224582269U"]);
+  const response = await api.post(["224582269U", "cn224582269u", "CN224582269U"]);
   assert.equal(response.status, 200);
-  assert.equal((await response.json()).data.analyses.length, 1);
+  const { analyses } = (await response.json()).data;
+  assert.equal(analyses.length, 1);
+  assert.equal(analyses[0].fileName, "CN224582269U · 测试专利");
+  assert.equal(api.calls.filter(call => call.search).length, 1);
   assert.equal(api.calls[0].search.docNumber, "CN224582269U");
   const input = api.calls.find((call) => call.input).input;
+  assert.match(input.bibliographicData, /公开文献号：CN224582269U/);
   assert.match(input.claims, /权利要求中的技术特征/);
   assert.match(input.description, /说明书内容/);
   assert.equal(input.drawings, "图1为结构示意图");

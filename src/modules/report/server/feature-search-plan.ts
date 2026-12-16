@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { ParsedDisclosure } from "@/modules/disclosure/contracts/parsed";
-import { retrievalPlanSchema, retrievalRouteSchema, type RetrievalPlan } from "@/modules/patent-search/contracts/retrieval";
+import { retrievalPlanSchema, retrievalRouteSchema, technicalConceptSchema, type RetrievalPlan } from "@/modules/patent-search/contracts/retrieval";
 import { reportFeatureFormula, reportSearchMode, applyReportFormula } from "../domain/report-keyword-formula";
 import { featureSearchJson } from "./feature-search-model";
 import { prepareFeatureSchemeReview } from "./branch-targets";
@@ -19,11 +19,21 @@ import { preparationSignal } from "@/modules/patent-search/server/preparation-bu
 
 const keywordOutput = z.object({ features: z.array(z.object({
   id: z.string(), keywords: z.array(z.string().trim().min(1).max(100)).max(8), synonyms: z.array(z.string().trim().min(1).max(100)).max(10).optional().catch([]), relatedTerms: z.array(z.string().trim().min(1).max(100)).max(10).optional().catch([]), expansions: z.array(z.unknown()).max(30).optional().catch([]),
+  concepts: z.array(technicalConceptSchema.omit({ source: true })).max(16).optional().catch([]),
   keywordGroups: retrievalRouteSchema.shape.keywordGroups.unwrap().catch([]).optional(),
 })).min(1).max(1) });
 const keywordGroupRule = "同时返回keywordGroups，只分组已提取且有原文依据的核心词。原文用‘或’‘或者’‘或是’等连接、可承担同一用途或占据同一位置的替代项，以及检索语境下可互换的同义词或近义词，放入同一OR组。独立且共同要求的部件、手段与条件各自成组，组间由程序AND连接。短语构成的不同方案按各自完整术语分组，保留方案内的配合关系。扩展候选不自动入组。每组格式为{\"keywords\":[\"关键词\"],\"operator\":\"AND\"}，多词替代组使用OR。";
 const normalize = (text: string) => text.normalize("NFKC").toLocaleLowerCase().replace(/\s+/g, "").replace(/[‐‑–—−]/g, "-");
 const candidateSchema = z.object({ term: z.string().trim().min(1).max(100), sourceTerm: z.string().trim().min(1).max(100), relation: z.enum(["NORMALIZED", "SYNONYM", "NEAR", "BROADER", "NARROWER", "ACTION", "RELATION", "ENGLISH", "RELATED"]) });
+
+const keywordAnalysisRule = `按专利工程师的检索分析顺序选词，只返回规定的结果字段。
+1. 明确技术问题和作用对象。仅使用本条特征明示的内容，缺少问题描述时直接分析实现手段。
+2. 拆出实现该任务所需的结构、部件、材料或技术手段，区分具体实现和一般用途。
+3. 核对部件的连接、布置、协同关系及输入、判断条件、输出之间的关系。多个独立对象分开提炼，原文明示的技术关系术语单独保留。
+4. 提炼有检索区分度的区别点，优先保留能区分实现路线的具体术语及其必要限定。区别点用于筛选检索词，不据此宣称具备新颖性。
+例如“移动机器人采用激光雷达和IMU进行融合定位”可提取“移动机器人”“激光雷达”“IMU”“融合定位”。不把并列部件合成一个词，不把未写出的全称、同义词或推断的算法加入核心词。
+保留原文中属于专业名称的数字，如3D点云、5G、IPv6、YOLOv8。舍去具体测量值、数量、序号与设备规格。
+若有quotes，仅用本条特征的引文核对text中的术语。优先选择两处都出现的词。若text只给出概括，未保留任何可用的专业名称，可从对应引文逐字摘取直接实现本特征的术语供人工确认。不得借用引文中其他任务的部件或算法。`;
 
 export { featurePlanFormula } from "../domain/report-keyword-formula";
 
@@ -57,12 +67,35 @@ export async function generateFeatureSearchPlan(disclosure: ParsedDisclosure, in
   const { schemeReview } = await prepareFeatureSchemeReview(parsed, generate);
   const extractionWarnings = featureWarnings(parsed.warnings);
   const byId = new Map<string, string[]>();
-  const suggestions = new Map<string, { synonyms: string[]; relatedTerms: string[]; candidates: z.infer<typeof candidateSchema>[]; keywordGroups?: RetrievalPlan["routes"][number]["keywordGroups"] }>();
+  const suggestions = new Map<string, { synonyms: string[]; relatedTerms: string[]; candidates: z.infer<typeof candidateSchema>[]; concepts?: RetrievalPlan["routes"][number]["concepts"]; keywordGroups?: RetrievalPlan["routes"][number]["keywordGroups"] }>();
   const warnings: string[] = extractionWarnings.filter(warning => !retryFeatureId || !warning.startsWith(`${retryFeatureId}：`)).slice(0, 18);
-  const groundedWords = groundedKeywords;
-  const keywordResults: Array<{ id: string; keywords: string[]; synonyms: string[]; relatedTerms: string[]; candidates: z.infer<typeof candidateSchema>[]; keywordGroups?: RetrievalPlan["routes"][number]["keywordGroups"]; reason?: string }> = new Array(searchFeatures.length);
+  // 已定位的特征只核验本条引文。人工修改以当前正文为准，未定位的历史特征只提供待确认词。
+  const evidence = new Map<string, string[]>();
+  const excerpts = new Map<string, string[]>();
+  const unlocated = new Set<string>();
+  for (const row of targetStructure.features) {
+    if (row.reviewStatus === "MODIFIED" || row.sourceStatus === "USER_SUPPLIED") continue;
+    if (row.citations?.length) {
+      const quotes = [...new Set(row.citations.map(item => item.quote))];
+      evidence.set(row.id, quotes);
+      // 完整复述原文时无需重复发给模型。仅补充本条概述的短引文，不截断专业术语。
+      if (!quotes.some(quote => normalize(quote).includes(normalize(row.text)))) {
+        const shortQuotes = quotes.filter(quote => quote.length <= 500).slice(0, 4);
+        if (shortQuotes.length) excerpts.set(row.id, shortQuotes);
+      }
+    } else if (row.sourceStatus === "UNLOCATED") {
+      evidence.set(row.id, [disclosure.technicalSolution, disclosure.protectionPoints || ""]);
+      unlocated.add(row.id);
+    }
+  }
+  const groundedWords = (feature: typeof features[number], words: string[]) =>
+    groundedKeywords(feature.text, words, evidence.get(feature.id));
+  const quotedWords = (id: string, words: string[]) => [...new Set(
+    (excerpts.get(id) || []).flatMap(quote => groundedKeywords(quote, words)),
+  )].slice(0, 4);
+  const keywordResults: Array<{ id: string; keywords: string[]; synonyms: string[]; relatedTerms: string[]; candidates: z.infer<typeof candidateSchema>[]; concepts?: RetrievalPlan["routes"][number]["concepts"]; keywordGroups?: RetrievalPlan["routes"][number]["keywordGroups"]; reason?: string }> = new Array(searchFeatures.length);
   const extractOne = async (feature: typeof features[number]) => {
-    const data = JSON.stringify([{ id: feature.id, text: feature.text }]);
+    const data = JSON.stringify([{ id: feature.id, text: feature.text, quotes: excerpts.get(feature.id) }]);
     const prompt = `
 # 一、角色与任务
 
@@ -73,6 +106,8 @@ export async function generateFeatureSearchPlan(disclosure: ParsedDisclosure, in
 **核心目标：提取能够反映该技术特征具体技术对象、关键技术手段和技术机制的术语，而不是摘录特征描述中的所有名词。**
 
 关键词数量不设最低要求，通常提取1至4个；技术内容复杂且确有必要时最多提取6个。宁可少提取，也不得为了满足数量要求而提取低价值词语。
+
+${keywordAnalysisRule}
 
 # 二、核心关键词提取规则
 
@@ -88,7 +123,7 @@ export async function generateFeatureSearchPlan(disclosure: ParsedDisclosure, in
 6. 技术问题：当前技术特征明确涉及的技术问题，例如电池过热、散热不均。
 7. 技术效果：当前技术特征明确记载的技术效果，例如散热效率提升、温度均衡。
 
-上述类别仅作为提取指导，不需要在最终JSON中单独输出类别。
+先用concepts梳理原文中的技术概念，term须为当前特征或对应引文的连续原词，最多16个。role仅可选应用领域、技术对象、核心部件、技术手段、具体结构、位置关系、技术效果。priority仅可选核心、重要、补充、背景。优先保留定位技术方案的核心部件和具体结构，技术对象用于限定领域，补充和背景概念不自动加入keywords。没有对应概念时不要填充。
 
 ## 2. 技术检索价值判断（最重要）
 
@@ -161,7 +196,7 @@ export async function generateFeatureSearchPlan(disclosure: ParsedDisclosure, in
 - “雷达加速后静止轨迹”“目标移动后停止轨迹”属于过程描述，不能原样作为关键词。可以分别精炼为“雷达轨迹”“目标轨迹”；如果不能在不改变技术含义的前提下精炼，则舍弃。
 - 删除缺乏检索价值的“机制”“流程”“过程”“功能”等尾词，例如“行为识别机制”提取为“行为识别”。保留实际有技术含义的组合术语，不为了缩短而丢失关键技术限定。
 - 不得把“加速后静止”自行改写为未披露的“轨迹预测”“多普勒测速”或其他算法名称。
-- 不包含具体数字、单位数值、比较符号或具体参数值。
+- 不包含具体参数值、比较符号或量值单位。术语固有的字母、数字和连接符保留完整。
 - “阈值”“范围”“频带”等不含具体数值的技术概念可以保留，但必须具有明确原文依据。
 - 优先保留具有明确技术含义的组合词，避免将其拆成多个缺乏独立检索价值的零散词语。
 
@@ -195,7 +230,7 @@ ${keywordGroupRule}
 
 1. 必须与对应核心关键词存在明确的语义或技术关联。
 2. 必须为简短的名词或名词性技术术语。
-3. 不得包含具体数字、单位数值、比较符号、完整句子或动作过程。
+3. 不得包含具体参数值、量值单位、比较符号、完整句子或动作过程。
 4. sourceTerm必须与keywords中的某个核心关键词完全一致。
 5. 每个核心关键词可以不生成扩展词，不得为了增加扩展词数量而机械扩展。
 6. 原则上每个核心关键词扩展0至3个，整条特征最多12个。
@@ -258,6 +293,7 @@ relation只能使用以下九种：
   "features": [
     {
       "id": "输入特征ID",
+      "concepts": [{ "term": "核心关键词1", "role": "核心部件", "priority": "核心" }],
       "keywords": [
         "核心关键词1",
         "核心关键词2"
@@ -297,7 +333,7 @@ relation只能使用以下九种：
 `;
     try {
       const readEntry = async (instruction: string) => {
-        const output = await generate(instruction, keywordOutput);
+        const output = keywordOutput.parse(await generate(instruction, keywordOutput));
         const [entry] = output.features;
         if (output.features.length !== 1 || entry?.id !== feature.id) throw new Error("关键词结果编号不匹配");
         return entry;
@@ -306,15 +342,27 @@ relation只能使用以下九种：
       let failure: string | undefined;
       try { entry = await readEntry(prompt); }
       catch (error) { assertOperationActive(); recordProcessError("report.feature_keywords", error); failure = describeMaterialError(error); }
-      const initialCount = groundedWords(feature.text, entry?.keywords || []).length;
+      const initialCount = groundedWords(feature, entry?.keywords || []).length || quotedWords(feature.id, entry?.keywords || []).length;
       if ((!initialCount || initialCount > 6) && !preparationSignal().aborted) {
         try {
-          const retry = await readEntry(`修正该技术特征的关键词。从 text 中提取连续出现且有检索价值的完整技术术语，最多6个。保留完整概念，不编造词，不凑数。${keywordGroupRule}只返回 JSON {features:[{id,keywords,keywordGroups}]}，id必须一致。数据：${data}`);
-          if (groundedWords(feature.text, retry.keywords).length) entry = { ...entry, ...retry, keywordGroups: retry.keywordGroups };
+          const retry = await readEntry(`修正该技术特征的关键词。从 text 中提取连续出现且有检索价值的完整技术术语，最多6个。保留完整概念，不编造词，不凑数。${keywordAnalysisRule}\n${keywordGroupRule}只返回 JSON {features:[{id,keywords,keywordGroups}]}，id必须一致。数据：${data}`);
+          if (groundedWords(feature, retry.keywords).length || quotedWords(feature.id, retry.keywords).length)
+            entry = { ...entry, ...retry, keywordGroups: retry.keywordGroups };
         } catch (error) { assertOperationActive(); recordProcessError("report.feature_keywords_retry", error); }
       }
       if (!entry) return { id: feature.id, keywords: [], synonyms: [], relatedTerms: [], candidates: [], reason: failure };
-      const acceptedWords = groundedWords(feature.text, entry.keywords);
+      const acceptedWords = groundedWords(feature, entry.keywords);
+      // 只保存能逐字回查的概念和原句片段，不让模型生成引文或增写检索词。
+      const sources = unlocated.has(feature.id) ? [feature.text] : evidence.get(feature.id) || [feature.text];
+      const seen = new Set<string>();
+      const concepts = (entry.concepts || []).flatMap(item => {
+        const text = sources.find(source => source.includes(item.term));
+        const key = normalize(item.term);
+        if (!text || seen.has(key) || !isKeywordCandidate(item.term)) return [];
+        seen.add(key);
+        const start = Math.max(0, text.indexOf(item.term) - 80);
+        return [{ ...item, source: text.slice(start, start + 260) }];
+      });
       const candidates = (Array.isArray(entry.expansions) ? entry.expansions : []).flatMap(raw => {
         const candidate = candidateSchema.safeParse(raw);
         if (!candidate.success || !isKeywordCandidate(candidate.data.term)) return [];
@@ -323,10 +371,10 @@ relation只能使用以下九种：
         const relation = normalize(sourceTerm).includes(normalize(candidate.data.term)) ? "RELATED" as const : candidate.data.relation;
         return [{ ...candidate.data, sourceTerm, relation }];
       });
-      candidates.push(...keywordFragmentExpansions(feature.text, entry.keywords));
+      candidates.push(...keywordFragmentExpansions(feature.text, entry.keywords, evidence.get(feature.id)));
       const uniqueCandidates = [...new Map(candidates.map(item => [`${normalize(item.sourceTerm)}|${normalize(item.term)}`, item])).values()];
       const keywordGroups = retrievalRouteSchema.shape.keywordGroups.safeParse(entry.keywordGroups);
-      return { id: feature.id, keywords: entry.keywords, keywordGroups: keywordGroups.success ? keywordGroups.data : undefined, synonyms: Array.isArray(entry.synonyms) ? entry.synonyms.filter((v): v is string => typeof v === "string" && isKeywordCandidate(v)) : [], relatedTerms: Array.isArray(entry.relatedTerms) ? entry.relatedTerms.filter((v): v is string => typeof v === "string" && isKeywordCandidate(v)) : [], candidates: uniqueCandidates };
+      return { id: feature.id, keywords: entry.keywords, concepts, keywordGroups: keywordGroups.success ? keywordGroups.data : undefined, synonyms: Array.isArray(entry.synonyms) ? entry.synonyms.filter((v): v is string => typeof v === "string" && isKeywordCandidate(v)) : [], relatedTerms: Array.isArray(entry.relatedTerms) ? entry.relatedTerms.filter((v): v is string => typeof v === "string" && isKeywordCandidate(v)) : [], candidates: uniqueCandidates };
     } catch (error) {
       assertOperationActive();
       recordProcessError("report.feature_keywords", error);
@@ -343,7 +391,7 @@ relation只能使用以下九种：
       }
     }));
   };
-  const [, ipcResult] = await Promise.allSettled([extractAll(), retryRoute ? new Map<string, string[]>() : recommendIpc(searchFeatures, disclosure)]);
+  await extractAll();
   assertOperationActive();
   for (let index = 0; index < searchFeatures.length; index++) {
     const result = keywordResults[index];
@@ -355,10 +403,23 @@ relation只能使用以下九种：
   }
   const ipcCodes = [...new Set(disclosure.ipcSuggestions.map(item => normalizeIpcCandidate(item.code)).filter((code): code is string => !!code))];
   if (ipcCodes.length < disclosure.ipcSuggestions.length) warnings.push("部分交底书已有 IPC 格式无效或重复，未自动采用，请核对。");
+  type Review = NonNullable<RetrievalPlan["routes"][number]["initialRecommendation"]>;
+  const reviews = new Map<string, Review>();
   let featureIpc = new Map<string, string[]>();
   try {
-    if (ipcResult.status === "rejected") throw ipcResult.reason;
-    featureIpc = ipcResult.value;
+    if (!retryRoute) {
+      const focus = new Map(searchFeatures.map(feature => {
+        const concepts = suggestions.get(feature.id)?.concepts;
+        const priorities = new Map(concepts?.map(item => [normalize(item.term), item.priority]));
+        const priority = (word: string) => ({ 核心: 0, 重要: 1, 补充: 2, 背景: 3 })[priorities.get(normalize(word)) || "重要"];
+        const keywords = groundedWords(feature, byId.get(feature.id) || []).filter(word => priority(word) < 3)
+          .sort((a,b) => priority(a) - priority(b)).slice(0, 6);
+        const groups = groupFeatureKeywords(evidence.get(feature.id)?.join("。") || feature.text, keywords,
+          suggestions.get(feature.id)?.keywordGroups).map(group => group.keywords);
+        return [feature.id, { keywords, concepts, groups, onReview: (review: Review) => reviews.set(feature.id, review) }] as const;
+      }));
+      featureIpc = await recommendIpc(searchFeatures, disclosure, undefined, focus);
+    }
   } catch (error) {
     assertOperationActive();
     warnings.push(`IPC 推荐未完成：${describeMaterialError(error)}；${ipcCodes.length ? "暂用文件已有分类号，请逐条确认或修改。" : "已保留技术特征和关键词，可手动补充分类号或暂不限定 IPC。"}`);
@@ -369,16 +430,21 @@ relation只能使用以下九种：
     routes: searchFeatures.map(feature => {
       const codes = featureIpc.get(feature.id) || ipcCodes;
       const supplied = byId.get(feature.id)!;
-      const extractedKeywords = groundedWords(feature.text, supplied);
-      const keywords = extractedKeywords.length ? extractedKeywords : sourceKeywordCandidates(feature.text);
-      const keywordGroups = groupFeatureKeywords(feature.text, keywords, suggestions.get(feature.id)?.keywordGroups);
+      const extractedKeywords = groundedWords(feature, supplied);
+      const originalTerms = extractedKeywords.length ? [] : quotedWords(feature.id, supplied);
+      const keywords = extractedKeywords.length ? extractedKeywords : originalTerms.length ? originalTerms : sourceKeywordCandidates(feature.text, evidence.get(feature.id));
+      // 概述中的连接词可能改变组合含义。只用本条引文核对并用、替代关系，分句隔开不同引文。
+      const quotedText = unlocated.has(feature.id) ? undefined : evidence.get(feature.id)?.join("。");
+      const keywordGroups = groupFeatureKeywords(quotedText || feature.text, keywords, suggestions.get(feature.id)?.keywordGroups);
       if (!keywords.length) warnings.push(`${feature.id}：未取得可回查该特征的关键词，已保留特征描述，请在该条目补充1至8个关键词后继续。`);
       if (keywords.length > 6) warnings.push(`${feature.id}：关键词超过建议的6个，请按技术概念和检索价值核对，系统未自动截断。`);
       if (supplied.some(word => keywords.some(keyword => normalize(keyword) === normalize(refineKeyword(word)) && normalize(keyword) !== normalize(word)))) warnings.push(`${feature.id}：部分关键词已删除过程定语或泛化尾词，请核对精炼后的技术含义。`);
       return buildFeatureQuery({ id: `feature-${feature.id}`, featureId: feature.id, purpose: "SEMANTIC", label: `${feature.id} 技术特征检索`,
-        keywords, keywordGroups, keywordStatus: extractedKeywords.length ? "ready" : "needs_confirmation", keywordMatch: "any", ipcCodes: codes, searchMode: "keywords",
+        keywords, keywordGroups, keywordStatus: extractedKeywords.length && !unlocated.has(feature.id) ? "ready" : "needs_confirmation", keywordMatch: "any", ipcCodes: codes, searchMode: "keywords",
         suggestedSynonyms: [...new Set(suggestions.get(feature.id)?.synonyms || [])], suggestedRelatedTerms: [...new Set(suggestions.get(feature.id)?.relatedTerms || [])],
         keywordCandidates: suggestions.get(feature.id)?.candidates || [],
+        concepts: suggestions.get(feature.id)?.concepts,
+        initialRecommendation: reviews.get(feature.id),
         ipcCandidates: codes.map(code => ({ code, validationStatus: "FORMAT_VALID_VERSION_UNVERIFIED" as const })),
         formula: keywords.length ? reportFeatureFormula({ keywords, keywordGroups, ipcCodes: codes, searchMode: "keywords" }) : "",
         semanticQuery: `${feature.text}\n关键词：${keywords.join("；")}`,

@@ -21,7 +21,12 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/shared/ui/collapsible";
+import {
+  SectionNavigation,
+  SectionNavigationButton,
+} from "@/shared/ui/section-navigation";
 import { cn } from "@/shared/utils";
+import { AnalysisMarkdown } from "./analysis-markdown";
 
 export type PatentAnalysisData = {
   fileName: string;
@@ -78,7 +83,6 @@ export function AnalysisWorkflow({
   hidden: boolean;
 }) {
   const hasSummary = analyses.length > 1 && Boolean(summary);
-  // 单篇结果可能先于整组对比到达，未主动选过视图时优先展示综合研判。
   const [selectedView, setView] = useState<ResultView>();
   const view = selectedView ?? (hasSummary ? "summary" : "details");
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -207,7 +211,7 @@ export function AnalysisWorkflow({
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-6">
+      <div className="flex-1 overflow-y-auto overscroll-contain px-4 pb-4 sm:px-6 sm:pb-6">
         {view === "summary" && summary ? (
           <SummaryWorkspace
             analyses={analyses}
@@ -216,7 +220,7 @@ export function AnalysisWorkflow({
             onOpenDetails={() => setView("details")}
           />
         ) : (
-          <div className="mx-auto max-w-5xl space-y-5 sm:space-y-6">
+          <div className="mx-auto max-w-5xl space-y-5 pt-4 sm:space-y-6 sm:pt-6">
             <section className="relative overflow-hidden rounded-2xl border bg-card p-5 shadow-sm sm:p-6">
               <Bot
                 className="pointer-events-none absolute -right-5 -top-5 h-32 w-32 text-primary/10 sm:h-40 sm:w-40"
@@ -232,9 +236,9 @@ export function AnalysisWorkflow({
                 <h2 className="mt-4 break-words text-xl font-semibold tracking-tight text-balance sm:text-2xl">
                   {selected.result.inventionName || selected.fileName}
                 </h2>
-                <p className="mt-3 max-w-[75ch] whitespace-pre-wrap text-[15px] leading-7 text-foreground/85 sm:text-base">
+                <AnalysisMarkdown className="mt-3 max-w-[75ch] text-[15px] leading-7 text-foreground/85 sm:text-base">
                   {insight || "这条解析记录暂无可展示的技术内容。"}
-                </p>
+                </AnalysisMarkdown>
                 <div className="mt-5 flex flex-wrap gap-2 text-sm">
                   <InfoPill icon={FileText}>
                     {selected.result.applicationType}
@@ -305,9 +309,9 @@ export function AnalysisWorkflow({
                         关注方向：{selected.result.customFocus}
                       </p>
                     )}
-                    <p className="mt-3 whitespace-pre-wrap break-words leading-7">
+                    <AnalysisMarkdown className="mt-3 leading-7">
                       {selected.result.customAnalysis}
-                    </p>
+                    </AnalysisMarkdown>
                   </section>
                 )}
                 {detailSections.map((section) => (
@@ -343,8 +347,24 @@ function SummaryWorkspace({
   sections: SummarySection[];
   onOpenDetails: () => void;
 }) {
+  const [openSections, setOpenSections] = useState<Record<string, boolean>>({});
+  const setSectionOpen = (id: string, open: boolean) =>
+    setOpenSections((current) => ({ ...current, [id]: open }));
+  const navigateTo = (id: string, button: HTMLButtonElement) => {
+    setSectionOpen(id, true);
+    // 展开后再定位，避免最后一节仍按折叠时的高度滚动。
+    requestAnimationFrame(() => {
+      const target = document.getElementById(id);
+      const nav = button.closest("nav");
+      if (!target || !nav) return;
+      target.style.scrollMarginTop = `${nav.offsetHeight}px`;
+      target.scrollIntoView({ block: "start" });
+      target.focus({ preventScroll: true });
+    });
+  };
+
   return (
-    <div className="mx-auto max-w-6xl space-y-5 sm:space-y-6">
+    <div className="mx-auto max-w-6xl space-y-5 pt-4 sm:space-y-6 sm:pt-6">
       <section className="relative overflow-hidden rounded-2xl border bg-card p-5 shadow-sm sm:p-6">
         <Bot
           className="pointer-events-none absolute -right-5 -top-5 h-32 w-32 text-primary/10 sm:h-40 sm:w-40"
@@ -379,48 +399,37 @@ function SummaryWorkspace({
         </div>
       </section>
 
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
-        <nav
-          aria-label="综合研判模块目录"
-          className="flex shrink-0 gap-1 overflow-x-auto rounded-xl border bg-card p-2 lg:sticky lg:top-0 lg:w-44 lg:flex-col lg:overflow-visible"
-        >
-          {sections.map((section, index) => (
-            <button
+      <section className="overflow-clip rounded-2xl border bg-card px-4 shadow-sm sm:px-6">
+        <div className="py-4">
+          <h2 className="font-semibold">综合研判模块</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            先查看各篇专利在同一维度的解析内容，再查看 AI
+            归纳。对比依据为单篇解析结果，不是专利原文逐字引文。
+          </p>
+        </div>
+        <SectionNavigation label="综合研判模块目录">
+          {sections.map((section) => (
+            <SectionNavigationButton
               key={section.id}
-              type="button"
-              onClick={() =>
-                document
-                  .getElementById(section.id)
-                  ?.scrollIntoView({ behavior: "smooth", block: "start" })
-              }
-              className="shrink-0 rounded-lg px-3 py-2 text-left text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground lg:w-full"
+              aria-controls={section.id}
+              onClick={(event) => navigateTo(section.id, event.currentTarget)}
             >
-              <span className="mr-2 text-primary">{index + 1}.</span>
               {section.title}
-            </button>
+            </SectionNavigationButton>
           ))}
-        </nav>
-
-        <section className="min-w-0 flex-1 overflow-hidden rounded-2xl border bg-card shadow-sm">
-          <div className="border-b px-5 py-4 sm:px-6">
-            <h2 className="font-semibold">综合研判模块</h2>
-            <p className="mt-1 text-sm text-muted-foreground">
-              先查看各篇专利在同一维度的解析内容，再查看 AI
-              归纳。对比依据为单篇解析结果，不是专利原文逐字引文。
-            </p>
-          </div>
-          <div className="divide-y">
-            {sections.map((section, index) => (
-              <SummaryModuleCard
-                key={section.id}
-                id={section.id}
-                index={index + 1}
-                section={section}
-              />
-            ))}
-          </div>
-        </section>
-      </div>
+        </SectionNavigation>
+        <div className="divide-y">
+          {sections.map((section, index) => (
+            <SummaryModuleCard
+              key={section.id}
+              index={index + 1}
+              section={section}
+              open={openSections[section.id] ?? index < 2}
+              onOpenChange={(open) => setSectionOpen(section.id, open)}
+            />
+          ))}
+        </div>
+      </section>
     </div>
   );
 }
@@ -467,9 +476,9 @@ function AnalysisDetailCard({
         </div>
         <CollapsibleContent>
           <div className="ml-0 mt-4 border-l-2 border-primary/20 pl-4 sm:ml-12">
-            <p className="max-w-[75ch] whitespace-pre-wrap break-words text-[15px] leading-7 text-foreground/85">
+            <AnalysisMarkdown className="max-w-[75ch] text-[15px] leading-7 text-foreground/85">
               {content || "原文未披露。"}
-            </p>
+            </AnalysisMarkdown>
           </div>
         </CollapsibleContent>
       </article>
@@ -478,20 +487,26 @@ function AnalysisDetailCard({
 }
 
 function SummaryModuleCard({
-  id,
   index,
   section,
+  open,
+  onOpenChange,
 }: {
-  id: string;
   index: number;
   section: SummarySection;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
 }) {
-  const [open, setOpen] = useState(index <= 2);
   const Icon = section.icon;
 
   return (
-    <Collapsible open={open} onOpenChange={setOpen}>
-      <article id={id} className="scroll-mt-4 px-5 py-5 sm:px-6">
+    <Collapsible open={open} onOpenChange={onOpenChange}>
+      <article
+        id={section.id}
+        tabIndex={-1}
+        aria-label={section.title}
+        className="py-5"
+      >
         <div className="flex items-start justify-between gap-4">
           <div className="flex min-w-0 items-start gap-3">
             <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-sm font-semibold text-primary">
@@ -523,9 +538,9 @@ function SummaryModuleCard({
           <div className="ml-0 mt-4 border-l-2 border-primary/20 pl-4 sm:ml-12">
             <ul className="max-w-[75ch] space-y-3 text-[15px] leading-7 text-foreground/85">
               {section.items.map((item, itemIndex) => (
-                <li key={`${item}-${itemIndex}`} className="flex gap-2">
-                  <span className="mt-3 h-1.5 w-1.5 shrink-0 rounded-full bg-primary/70" />
-                  <span>{item}</span>
+                <li key={itemIndex} className="flex gap-2">
+                  {section.items.length > 1 && <span aria-hidden="true" className="mt-3 h-1.5 w-1.5 shrink-0 rounded-full bg-primary/70" />}
+                  <AnalysisMarkdown className="flex-1">{item}</AnalysisMarkdown>
                 </li>
               ))}
             </ul>

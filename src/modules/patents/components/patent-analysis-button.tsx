@@ -1,7 +1,7 @@
 "use client";
 import { AlertMessage } from "@/shared/ui/alert";
 import { useState } from "react";
-import ReactMarkdown from "react-markdown";
+import { AnalysisMarkdown } from "@/modules/patents/components/analysis-markdown";
 import { Button } from "@/shared/ui/button";
 export function PatentAnalysisButton({ id }: { id: string }) {
   const [content, setContent] = useState("");
@@ -42,9 +42,7 @@ export function PatentAnalysisButton({ id }: { id: string }) {
         <AlertMessage tone="error" className="mt-3">{error}</AlertMessage>
       )}
       {content && (
-        <div className="prose prose-sm mt-4 max-w-none">
-          <ReactMarkdown>{content}</ReactMarkdown>
-        </div>
+        <AnalysisMarkdown className="mt-4 text-sm leading-7">{content}</AnalysisMarkdown>
       )}
     </section>
   );

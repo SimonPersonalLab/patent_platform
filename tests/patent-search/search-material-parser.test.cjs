@@ -36,13 +36,14 @@ const empty = () =>
 const message = (prompt) =>
   JSON.parse(prompt.slice(prompt.lastIndexOf('\n{"sourceId"') + 1));
 
-test("直接输入的短技术方案保留原文依据，文件默认最小长度限制保持有效", async () => {
+test("检索用短技术方案在默认与显式指定最小长度时均保留原文依据，完整交底书仍有长度限制", async () => {
   const text = "发明名称：温控\n技术方案：温度传感器检测电池温度并控制水泵调节流量。\n技术保护点：温差反馈调节。";
   assert.ok(text.length < 80 && text.length >= 20);
   const parsed = await service.parseDisclosureText(text, { purpose: "search", extractKeywords: false, minimumTextLength: 20 });
   assert.match(parsed.technicalSolution, /温度传感器检测电池温度/);
   assert.equal(parsed.sourceBlocks.map(block => block.text).join("\n"), text);
-  await assert.rejects(service.parseDisclosureText(text, { purpose: "search", extractKeywords: false }), /足够文本/);
+  assert.deepEqual(await service.parseDisclosureText(text, { purpose: "search", extractKeywords: false }), parsed);
+  await assert.rejects(service.parseDisclosureText(text, { purpose: "full", extractKeywords: false }), /足够文本/);
 });
 
 test("表格标题后的备注不混入上一节或当前节正文", () => {

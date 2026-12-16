@@ -21,7 +21,14 @@ export const retrievalFeatureSchema = z.object({
   synonyms: z.array(z.string().min(1).max(100)).max(10),
 });
 
-const routeSchema = (termLimit: number, groupLimit: number) => z.object({
+export const technicalConceptSchema = z.object({
+  term: z.string().trim().min(1).max(100),
+  role: z.enum(["应用领域", "技术对象", "核心部件", "技术手段", "具体结构", "位置关系", "技术效果"]),
+  priority: z.enum(["核心", "重要", "补充", "背景"]),
+  source: z.string().trim().min(1).max(300),
+});
+
+const routeFields = (termLimit: number, groupLimit: number) => z.object({
   id: z.string().min(1),
   purpose: z.enum([
     "TOPIC",
@@ -32,6 +39,20 @@ const routeSchema = (termLimit: number, groupLimit: number) => z.object({
   ]),
   label: z.string().min(1).max(200),
   keywords: z.array(z.string().min(1).max(100)).max(termLimit),
+  concepts: z.array(technicalConceptSchema).max(16).optional(),
+  initialRecommendation: z.object({
+    items: z.array(z.object({
+      code: z.string().max(30), description: z.string().max(500),
+      evidence: z.object({
+        code: z.string().max(30), score: z.number(), lexical: z.number(), similarity: z.number().optional(),
+        support: z.number().optional(), sample: z.number().optional(), families: z.number().optional(),
+        parents: z.array(z.string().max(30)).max(2),
+      }),
+    })).max(5),
+    trials: z.array(z.object({
+      label: z.string().max(20), formula: z.string().max(2500), count: z.number(), inspected: z.number(), matched: z.number(),
+    })).max(5).optional(),
+  }).optional(),
   suggestedSynonyms: z.array(z.string().trim().min(1).max(100)).max(10).optional(),
   suggestedRelatedTerms: z.array(z.string().trim().min(1).max(100)).max(10).optional(),
   keywordCandidates: z.array(z.object({ term: z.string().trim().min(1).max(100), sourceTerm: z.string().trim().min(1).max(100), relation: z.enum(["NORMALIZED", "SYNONYM", "NEAR", "BROADER", "NARROWER", "ACTION", "RELATION", "ENGLISH", "RELATED"]) })).max(30).optional(),
@@ -56,6 +77,18 @@ const routeSchema = (termLimit: number, groupLimit: number) => z.object({
   /** 暂时仅用分类号时保留人工调整过的关键词布尔逻辑，不参与当前检索。 */
   savedKeywordFormula: z.string().trim().max(2000).optional(),
 });
+
+const routeSchema = (termLimit: number, groupLimit: number) => {
+  const fields = routeFields(termLimit, groupLimit);
+  // 首次编辑前保留提取结果。历史记录和草稿恢复后仍可按特征重置，不参与实际查询。
+  return fields.extend({
+    initialTerms: fields.pick({
+      keywords: true, keywordGroups: true, keywordStatus: true, ipcCodes: true,
+      ipcCandidates: true, searchMode: true, formulaMode: true, formula: true,
+      savedKeywordFormula: true,
+    }).optional(),
+  });
+};
 
 export const retrievalRouteSchema = routeSchema(10, 8);
 export const keywordInputRouteSchema = routeSchema(MAX_FORMULA_KEYWORDS, MAX_FORMULA_KEYWORDS).extend({

@@ -71,7 +71,7 @@ export const recommendIpcTool = createTool({
   execute: async ({ topic }) => {
     const diagnostics = new Set<IpcDiagnosticCode>();
     try {
-      const items = (await recommendIPC(topic, 5, { onDiagnostic: code => diagnostics.add(code) })).slice(0, 8);
+      const items = (await recommendIPC(topic, 5, { useCorpus: false, onDiagnostic: code => diagnostics.add(code) })).slice(0, 8);
       if (!items.length && !diagnostics.size) diagnostics.add("IPC_NO_MATCH");
       return { items, nextAction: `${nextActionMessage} 返回的有效 IPC 自动填入 ipcCodes，用户可在筛选条件中修改或清空；不要另行询问是否全部使用，不要只将编号写在 warnings 中。`,
         ...(diagnostics.size ? { warning: [...diagnostics].map(ipcDiagnosticMessage).join("；") } : {}) };

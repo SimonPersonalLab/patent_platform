@@ -6,6 +6,7 @@ import { SlidersHorizontal } from "lucide-react";
 import { Button } from "@/shared/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/shared/ui/dialog";
 import type { SearchStrategy } from "@/modules/patent-search/contracts/agent";
+import { formatPublicationNumber } from "@/modules/patents/domain/patent-number";
 
 type Filters = Pick<
   SearchStrategy,
@@ -103,14 +104,14 @@ export function PatentSearchFilters({
               onChange={(event) =>
                 onChange({ docNumber: event.target.value || undefined })
               }
-              placeholder="例如 CN107834116B 或 107834116，留空不限"
+              placeholder="例如 CN107834116B，留空不限"
               className={controlClass}
             />
             <span
               id={docNumberHintId}
               className="text-xs text-muted-foreground"
             >
-              按公开号精确匹配；填写后缀可限定文献版本。
+              支持纯数字查询，填写后缀可限定文献版本。
             </span>
           </label>
           <label
@@ -282,7 +283,7 @@ export function PatentSearchFilters({
       ) : (
         <dl className="mt-3 grid gap-3 text-muted-foreground">
           {[
-            ["公开号", strategy.docNumber || "不限"],
+            ["公开号", formatPublicationNumber({ docNumber: strategy.docNumber }) || "不限"],
             ["申请人", strategy.applicant || "不限"],
             [
               "申请日",

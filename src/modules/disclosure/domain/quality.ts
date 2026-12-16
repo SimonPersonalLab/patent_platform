@@ -21,6 +21,7 @@ import {
 import {
   applyExtractedUserChapters,
   getUserChapter,
+  isTableReferencePatch,
   isUserChapterSection,
 } from "./chapter-policy";
 
@@ -181,7 +182,8 @@ export function applyModelResult(
           : command.action === "optimize-solution"
             ? ["technicalSolution"]
             : [];
-  next.suggestions =
+  const standaloneCheck = command.action === "explain-terms" || command.action === "check-images";
+  if (!standaloneCheck) next.suggestions =
     command.action === "check"
       ? next.suggestions.filter(
           (patch) =>
@@ -204,6 +206,7 @@ export function applyModelResult(
       DisclosureState["sectionImpacts"][number]["affectedSection"]
     >();
     for (const patch of result.patches) {
+      if (isTableReferencePatch(patch)) continue;
       if (isUserChapterSection(patch.section)) {
         if (
           patch.sourceQuotes?.length &&
@@ -347,7 +350,7 @@ export function applyModelResult(
   next.messages.push({
     role: "assistant",
     id: command.operationId,
-    text: !solutionAssessment.ready && command.section !== "techBackground" && command.action !== "generate-background" ? solutionAssessment.message : result.reply,
+    text: !standaloneCheck && !solutionAssessment.ready && command.section !== "techBackground" && command.action !== "generate-background" ? solutionAssessment.message : result.reply,
   });
   return next;
 }

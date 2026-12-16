@@ -5,7 +5,7 @@ import type { SearchStrategy } from "@/modules/patent-search/contracts/agent";
 import type { ReportWorkflowContext } from "../contracts";
 
 export async function searchManualConditions(strategy: SearchStrategy) {
-  const params = { ...strategy, searchScope: "all" as const, browseAll: true, limit: 50 };
+  const params = { ...strategy, searchScope: "all" as const, browseAll: true, limit: 50, traceFormulaGroups: true };
   try {
     return await searchPatents(params);
   } catch (error) {
@@ -19,7 +19,8 @@ export async function retrieveManualPatents(state: ReportWorkflowContext, strate
   const result = await searchManualConditions(strategy);
   const items = result.items.map(patent => ({
     ...patent,
-    retrievalRouteIds: patent.matchSources?.length ? patent.matchSources.map(source => `manual:${source}`) : ["manual"],
+    retrievalRouteIds: patent.retrievalRouteIds?.length ? patent.retrievalRouteIds
+      : patent.matchSources?.length ? patent.matchSources.map(source => `manual:${source}`) : ["manual"],
   }));
   return {
     ...state,

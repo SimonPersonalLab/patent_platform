@@ -418,6 +418,7 @@ export class QaEvidenceSession {
           id: String(item.id),
           number: 0,
           docNumber: item.docNumber,
+          country: item.country,
           kind: item.kind,
           title: item.title.slice(0, 300),
           applicant: item.applicant.slice(0, 500),

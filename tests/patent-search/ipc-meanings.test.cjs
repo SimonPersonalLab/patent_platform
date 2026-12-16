@@ -111,13 +111,14 @@ test("释义接口拒绝非法参数，字典故障不返回模型推测", async
 
 test("编辑区展示字典原文，忽略旧的 AI 推荐理由；缺失时明确提示", () => {
   function render(meanings) {
-    let index = 0;
     const editor = load("src/modules/patent-search/components/search-terms-editor.tsx", {
-      react: { useEffect() {}, useRef: () => ({ current: null }), useState(initial) { const i = index++; return [i === 5 ? meanings : i === 6 ? "ready" : initial, () => {}]; } },
+      react: { useEffect() {}, useRef: () => ({ current: null }), useState: initial => [initial, () => {}] },
       "react/jsx-runtime": { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) },
       "lucide-react": {}, "@/shared/ui/button": { Button: "button" }, "@/shared/ui/input": { Input: "input" }, "@/shared/utils": { cn: () => "" },
       "../domain/formula-builder": require("../../src/modules/patent-search/domain/formula-builder.ts"),
       "./ipc-code-editor": { IpcCodeBadge: "ipc-code-badge", useIpcMeanings: () => ({ descriptions: meanings, status: "ready" }) },
+      "./keyword-evidence": { KeywordEvidence: "keyword-evidence" },
+      "./ipc-recommendations": { IpcRecommendations: "ipc-recommendations" },
     });
     return JSON.stringify(editor.SearchTermsEditor({ ipcCodes: ["H02K1/27"], keywords: [], ipcDescriptions: { "H02K1/27": "选择原因：符合本方案" }, onIpcCodesChange() {}, onKeywordsChange() {}, onError() {} }));
   }

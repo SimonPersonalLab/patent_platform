@@ -1,6 +1,6 @@
 import type { RetrievalPlan } from "@/modules/patent-search/contracts/retrieval";
 import { normalizeKeywordGroups } from "@/modules/patent-search/domain/formula-builder";
-import { reportIpcCodes } from "../../../domain/report-keyword-formula";
+import { reportIpcCodes, reportKeywordGroups } from "../../../domain/report-keyword-formula";
 
 type Route = RetrievalPlan["routes"][number];
 
@@ -19,7 +19,7 @@ export function buildFeatureQuery(route: Route, confirmed = false): Route {
   return {
     ...route, ipcCodes, keywordMatch: "all",
     ipcCandidates: ipcCodes.map(code => ({ code, validationStatus: prior.get(code) || "USER_ENTERED_UNVERIFIED" })),
-    keywordQuery: route.formulaMode === "manual" || route.searchMode === "ipc" ? undefined : { fields: ["title", "abstract", "claims", "description"], terms: [...route.keywords], groups: normalizeKeywordGroups(route.keywords, route.keywordGroups), operator: "all", ipcCodes: reportIpcCodes({ ...route, ipcCodes }) },
+    keywordQuery: route.formulaMode === "manual" || route.searchMode === "ipc" ? undefined : { fields: ["title", "abstract", "claims", "description"], terms: [...route.keywords], groups: normalizeKeywordGroups(route.keywords, reportKeywordGroups(route)), operator: "all", ipcCodes: reportIpcCodes({ ...route, ipcCodes }) },
     queryStatus: confirmed ? "confirmed" : "pending_validation",
   };
 }

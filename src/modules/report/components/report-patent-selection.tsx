@@ -14,6 +14,8 @@ import type { ReportWorkflowContext } from "../contracts";
 import { describeSearchFilters, MAX_SELECTED_PATENTS } from "../domain/search-conditions";
 import { ReportSearchGuidance } from "./report-search-guidance";
 import { ReportLoading } from "./report-step-heading";
+import { filterResultSources, reportResultSources } from "../domain/result-sources";
+import { ResultSourceFilter, ResultSourceLabels } from "./result-source-filter";
 
 export type Patent = NonNullable<ReportWorkflowContext["searchResult"]>["items"][number];
 const PAGE_SIZE = 10;
@@ -54,11 +56,17 @@ export function ReportPatentSelection({
   onContinue: () => void;
 }) {
   const [localView, setView] = useState(initialResults);
-  const { page, filter, onlySelected } = view ?? localView;
-  const update = (changes: Partial<ResultView>) => (onView ?? setView)({ page, filter, onlySelected, ...changes });
-  const list = useRef<HTMLElement>(null);
+  const { page, filter, onlySelected, resultFilter } = view ?? localView;
+  const update = (changes: Partial<ResultView>) => (onView ?? setView)({ page, filter, onlySelected, resultFilter, ...changes });
+  const list = useRef<HTMLDivElement>(null);
   const selected = items.filter(item => ids.includes(item.id));
-  const visible = items.filter(item => (!onlySelected || ids.includes(item.id)) &&
+  const sources = reportResultSources(state, new Set(items.flatMap(item => item.retrievalRouteIds ?? [])));
+  const matching = filterResultSources(sources, resultFilter ?? {});
+  const activeFilter = sources.length > 1 && matching.length ? resultFilter : undefined;
+  const sourceIds = new Set(matching.map(source => source.id));
+  const narrowed = activeFilter?.routeId || activeFilter?.featureId || activeFilter?.method;
+  const visible = items.filter(item => (!narrowed || item.retrievalRouteIds?.some(id => sourceIds.has(id))) &&
+    (!onlySelected || ids.includes(item.id)) &&
     [item.title, formatPatentPublicationNumber(item), item.docNumber, item.applicant, item.abstract, ...item.ipcCodes].join(" ").toLowerCase().includes(filter.trim().toLowerCase()));
   const pageCount = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
   const current = Math.min(page, pageCount);
@@ -73,7 +81,7 @@ export function ReportPatentSelection({
   };
 
   return (
-    <div className="space-y-4">
+    <div ref={list} className="scroll-mt-4 space-y-4">
       <div className="@container/step-title">
         <h2 className="flex items-baseline gap-2 text-2xl font-semibold tracking-tight sm:text-3xl @max-[20rem]/step-title:gap-1 @max-[20rem]/step-title:text-lg @max-[16rem]/step-title:text-base">
           专利检索结果
@@ -87,7 +95,11 @@ export function ReportPatentSelection({
         {filters.map(label => <li key={label} className="max-w-full rounded-lg border bg-card px-3 py-1.5 break-words">{label}</li>)}
       </ul>}
       <div className="min-w-0">
-        <section ref={list} aria-label="候选专利" className="min-w-0 scroll-mt-4">
+        <section aria-label="候选专利" className="min-w-0">
+          {sources.length > 1 && <div className="mb-3">
+            <ResultSourceFilter sources={sources} value={activeFilter ?? {}} disabled={busy}
+              onChange={next => update({ resultFilter: next, page: 1 })} />
+          </div>}
           {items.length > 0 && <div className="flex flex-wrap items-center gap-3 border-b pb-4">
             <label className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border bg-card px-3 focus-within:ring-2 focus-within:ring-ring/30">
               <Search className="size-4 shrink-0 text-muted-foreground" />
@@ -98,6 +110,9 @@ export function ReportPatentSelection({
               只看已选 ({selected.length})
             </Button>
           </div>}
+          {(narrowed || filter.trim() || onlySelected) && <p role="status" className="pt-3 text-xs text-muted-foreground">
+            本次候选中符合筛选条件的专利共 {visible.length} 篇
+          </p>}
           {!shown.length && <div className="space-y-2 px-4 py-12 text-center">
             <p className="font-medium">{items.length ? "没有符合筛选条件的专利" : "本次没有检索到可选专利"}</p>
             <p className="text-sm text-muted-foreground">{items.length ? "请清空筛选或关闭「只看已选」。" : "可调整检索式、放宽筛选条件，或在「生成报告」中补充文献。"}</p>
@@ -123,10 +138,12 @@ export function ReportPatentSelection({
                     {patent.abstract && <p className="line-clamp-3 text-[15px] leading-7 [overflow-wrap:anywhere]">{patent.abstract}</p>}
                     <div className="flex flex-wrap items-center gap-2 text-xs">
                       {patent.ipcCodes.map(code => <IpcCodeBadge key={code} code={code} lookup={ipcLookup} />)}
-                      {hitSources(patent).map(source => <span className="text-muted-foreground" key={source}>{source}</span>)}
+                      {sources.some(source => patent.retrievalRouteIds?.includes(source.id))
+                        ? <ResultSourceLabels sources={sources} ids={patent.retrievalRouteIds} />
+                        : hitSources(patent).map(source => <span className="text-muted-foreground" key={source}>{source}</span>)}
                       {!!patent.retrievalFeatureTotal && <span className="text-muted-foreground">命中 {patent.retrievalMatchedFeatureCount}/{patent.retrievalFeatureTotal} 项特征</span>}
                       <div className="ml-auto flex flex-wrap items-center gap-3">
-                        <PatentQuickAnalysis number={patent.docNumber} kind={patent.kind} title={patent.title} disabled={busy} />
+                        <PatentQuickAnalysis number={number} title={patent.title} disabled={busy} />
                         <a href={href} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-8 items-center gap-1 rounded-lg px-2 text-sm font-medium text-primary hover:bg-accent">
                           查看详情<ArrowUpRight className="size-4" /><span className="sr-only">（新标签页）</span>
                         </a>

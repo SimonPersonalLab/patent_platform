@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { detectImageProperties } from "../../../../src/modules/disclosure/server/services/image-detection/service";
+import { ImageDetectionError } from "@/modules/disclosure/server/services/image-detection/attempt";
 import { z } from "zod";
 
 const requestSchema = z.object({
@@ -30,12 +31,13 @@ export async function POST(request: NextRequest) {
     });
     return NextResponse.json(result);
   } catch (error) {
+    if (error instanceof ImageDetectionError)
+      return NextResponse.json({ error: error.message }, { status: error.status });
     if (error instanceof z.ZodError || error instanceof SyntaxError)
       return NextResponse.json(
         { error: "请提供有效的图片数据及图文核验参数" },
         { status: 400 },
       );
-    console.error("图片检测 API 处理错误:", error);
     return NextResponse.json({ error: "服务器内部错误" }, { status: 500 });
   }
 }

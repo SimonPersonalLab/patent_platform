@@ -1,0 +1,6 @@
+[
+  {"id":"动力电池","input":{"keywords":["冷却板"],"featureText":"新能源汽车动力电池模组底部设置蛇形流道液冷板"},"expected":{"ipc":["H01M10/613"]},"actual":{}},
+  {"id":"服务器","input":{"keywords":["冷却板"],"featureText":"服务器处理器水冷散热结构"},"expected":{"ipc":["G06F1/20"],"negativeIpc":["H01F27/16"]},"actual":{}},
+  {"id":"光伏","input":{"keywords":["冷却板"],"featureText":"光伏组件太阳能电池散热"},"expected":{"ipc":["H02S40/42","H10F77/63"]},"actual":{}},
+  {"id":"工业换热","input":{"keywords":["冷却板"],"featureText":"工业换热设备的流体冷却装置"},"expected":{},"actual":{}}
+]

@@ -34,7 +34,7 @@ test("每条特征在检索式旁显示悬停分类号，字典状态传给共�
   visit(source);
   const context = { exports: {}, useRef: () => ({ current: null }), useState: initial => [initial, () => {}], useEffect: () => {},
     ...require("../../src/modules/patent-search/domain/formula-builder.ts"),
-    Textarea: "textarea", Input: "input", Button: "button", ReportFeatureFormulaEditor: "formula-editor", IpcCodeBadge: "ipc-code-badge",
+    Textarea: "textarea", Input: "input", Button: "button", ChevronDown: "chevron-down", ReportFeatureFormulaEditor: "formula-editor", IpcCodeBadge: "ipc-code-badge",
     ...require("../../src/modules/report/domain/report-keyword-formula.ts"),
     ReportFeatureEvidence: require("../../src/modules/report/components/report-feature-evidence.tsx").ReportFeatureEvidence,
     require: () => ({ jsx: (type, props) => typeof type === "function" ? type(props) : ({ type, props }), jsxs: (type, props) => typeof type === "function" ? type(props) : ({ type, props }) }),
@@ -42,6 +42,7 @@ test("每条特征在检索式旁显示悬停分类号，字典状态传给共�
   vm.runInNewContext(ts.transpileModule(`${component.getText(source)}\nglobalThis.render = FeatureQuery;`, { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }, fileName: "component.tsx" }).outputText, context);
   const props = { route: { keywords: ["电机"], ipcCodes: ["H02K1/27"], formula: "", searchMode: "keywords_ipc" }, feature: { id: "F1", text: "电机" }, displayId: "L2-07-01", onRoute() {}, onText() {}, disabled: false, ipcLookup: { descriptions: { "H02K1/27": "字典原有中文分类名称" }, ancestors: { "H02K1/27": [{ code: "H02K", description: "电机上级释义" }] }, status: "ready" } };
   const keywordOnly = JSON.stringify(context.render({ ...props, route: { ...props.route, searchMode: "keywords" } }));
+  assert.match(keywordOnly, /语义扩展.*同义词、同位词、上位词和下位词.*查看语义扩展/);
   assert.match(keywordOnly, /检索方式/);
   assert.doesNotMatch(keywordOnly, /checkbox/);
   assert.match(keywordOnly, /IPC 分类号.*ipc-code-badge/);

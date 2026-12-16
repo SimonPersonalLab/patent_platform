@@ -8,16 +8,19 @@ import { readDocxStructure } from "./services/disclosure-parse/docx-structure";
 
 type CellFormatting = Pick<DisclosureTable["rows"][number]["cells"][number], "fill" | "vertical" | "borders" | "paragraphs">;
 export type MaterialTableFormatting = {
+  isDisclosureTable?: boolean;
   columns?: DisclosureTable["columns"];
   borders?: DisclosureTable["borders"];
   rows: Array<Pick<DisclosureTable["rows"][number], "header" | "height">>;
   cells: Map<string, CellFormatting>;
 };
-type DocxTableRenderer = (...args: [...Parameters<MaterialTableRenderer>, formatting?: MaterialTableFormatting]) => string | undefined;
+export type DocxTableRenderer = (...args: [...Parameters<MaterialTableRenderer>, formatting?: MaterialTableFormatting]) => string | undefined;
 export const cellCoordinates = (row: number, column: number) => `${row}:${column}`;
 
-export function replaceDocxMaterialTables(buffer: Buffer, render: DocxTableRenderer): string | undefined {
-  const { sourceBlocks, cells, tablesWithHeader, tableFormatting, cellFormatting } = readDocxStructure(buffer, true);
+export function replaceDocxMaterialTables(input: Buffer | ReturnType<typeof readDocxStructure>, render: DocxTableRenderer): string | undefined {
+  const { sourceBlocks, cells, tablesWithHeader, tableFormatting, cellFormatting } = Buffer.isBuffer(input)
+    ? readDocxStructure(input, true)
+    : input;
   if (!cells.length) return;
   const tableRows = new Map<string, Map<number, MaterialTableCell[]>>();
   const cellTexts = new Map<string, string[]>();

@@ -149,7 +149,7 @@ export const searchStrategyFieldsSchema = z
       .transform((value) => value?.replace(/\s+/g, "").toUpperCase())
       .refine(
         (value) => !value || !!parsePatentNumber(value),
-        "公开号格式不正确，例如 CN107834116B 或 107834116",
+        "公开号格式不正确，请输入完整公开号（例如 CN107834116B）或纯数字",
       ),
     keywords: stringListField(15, 100).refine(
       (items) => items.every((item) => !/[%_\\]/.test(item)),

@@ -22,7 +22,7 @@ import {
   getDisclosureAsset,
 } from "@/modules/disclosure/server/task-service";
 import { executeDisclosure } from "@/modules/disclosure/server/runtime";
-import { commandSchema, MAX_DISCLOSURE_IMAGES } from "@/modules/disclosure/contracts";
+import { commandSchema, materialTargetsSchema, MAX_DISCLOSURE_IMAGES, type MaterialTarget } from "@/modules/disclosure/contracts";
 import { mapWithConcurrency } from "@/modules/disclosure/server/concurrency";
 import { disclosureMaterialLength } from "@/modules/disclosure/domain/disclosure-tables";
 import { imageSize } from "@/modules/disclosure/server/images";
@@ -43,10 +43,10 @@ export async function PATCH(_request:Request, context:{params:Promise<{id:string
   const job=await materialJob(resource,id);
   if(!job) return Response.json({error:'没有待提取的材料'},{status:404});
   let jobId=job.id;
-  if(job.status==='done') {
+  if(job.status==='done' || (job.status==='failed' && job.progress?.targets)) {
     const original=await materialJob(resource,id,true);
     if(!original?.data) return Response.json({error:'原始附件已失效，请重新上传'},{status:404});
-    jobId=await saveMaterialJob(resource,id,original.file_name,original.data);
+    jobId=await saveMaterialJob(resource,id,original.file_name,original.data,original.progress?.targets);
   }
   after(()=>continueMaterial(resource,id,jobId));
   return Response.json({ok:true});
@@ -57,9 +57,13 @@ async function continueMaterial(resource:string,id:string,jobId:string) {
     const job=await materialJob(resource,id,true), task=await getDisclosureTask(resource,id);
     if(!job?.data || job.id!==jobId || !task) throw new Error('材料任务已失效');
     const operationId=randomUUID();
-    await updateMaterialProgress(resource,id,jobId,{phase:'text',operationId});
+    const targets = job.progress?.targets;
+    await updateMaterialProgress(resource,id,jobId,{phase:targets ? 'extract' : 'text',operationId});
     let text='';
-    try {text=await readNativeMaterial(job.file_name,job.data);}catch(error){recordProcessError('upload.native_text',error);}
+    // 覆盖操作只在完整提取通过校验后提交一次。
+    if (!targets) {
+      try {text=await readNativeMaterial(job.file_name,job.data);}catch(error){recordProcessError('upload.native_text',error);}
+    }
     const nativeReady=text.trim().length>=80 && !/[\uFFFD\u0000-\u0008]/u.test(text);
     if(nativeReady) {
       const request=new Request('http://localhost/material-text',{headers:{'x-operation-id':operationId}});
@@ -68,18 +72,19 @@ async function continueMaterial(resource:string,id:string,jobId:string) {
         return Response.json({ok:true});
       },{timeoutMs:documentTimeoutMs()}).then(async response=>{if(!response.ok) throw new Error((await response.json()).error||'正文提取失败');});
     }
-    const phase=nativeReady?'visual':'scan';
+    const phase=targets?'extract':nativeReady?'visual':'scan';
     await updateMaterialProgress(resource,id,jobId,{phase,completed:0,operationId});
     const form=new FormData();
     form.set('file',new File([new Uint8Array(job.data)],job.file_name));
     form.set('baseVersion',String(task.version));
     form.set('operationId',jobId);
     const request=new Request('http://localhost/material-worker',{method:'POST',body:form,headers:{'x-operation-id':operationId}});
-    const response=await cancellableRequest(request,resource,()=>withProcessTrace('disclosure-background-import',()=>withWritingExtractionPolicy((completed,total)=>updateMaterialProgress(resource,id,jobId,{phase,completed,total,operationId}),()=>handlePost(request,{params:Promise.resolve({id})},resource))),{timeoutMs:documentTimeoutMs()});
+    const response=await cancellableRequest(request,resource,()=>withProcessTrace('disclosure-background-import',()=>withWritingExtractionPolicy((completed,total)=>updateMaterialProgress(resource,id,jobId,{phase,completed,total,operationId}),()=>handlePost(request,{params:Promise.resolve({id})},resource,targets))),{timeoutMs:documentTimeoutMs()});
     const data=await response.json();
     if(!response.ok) throw new Error(data.error||'材料提取失败');
     if(data.task?.state.materialExtractionIssue) throw new Error(data.task.state.materialExtractionIssue.message);
-    await finishMaterialJob(resource,id,jobId,undefined,data.imageWarnings);
+    const summary = targets ? data.task?.state.messages.at(-1)?.text : undefined;
+    await finishMaterialJob(resource,id,jobId,undefined,data.imageWarnings,summary);
   } catch(error) {
     recordProcessError('upload.background',error);
     await finishMaterialJob(resource,id,jobId,error instanceof Error?error.message:'材料提取失败，请重试');
@@ -104,6 +109,7 @@ async function handlePost(
   request: Request,
   context: { params: Promise<{ id: string }> },
   backgroundResource?: string,
+  targets?: MaterialTarget[],
 ) {
   try {
     const id = uuid.parse((await context.params).id),
@@ -159,6 +165,16 @@ async function handlePost(
       if (!backgroundResource) {
         const previous=await materialJob(resourceId,id);
         if(previous && ['pending','running'].includes(previous.status)) return Response.json({error:'上一份材料仍在提取，请完成或重试后再上传。'},{status:409});
+        if (form.has("targets")) {
+          const selection = materialTargetsSchema.safeParse(form.getAll("targets"));
+          if (!selection.success) return Response.json({error:"请选择有效的提取范围。"},{status:400});
+          const jobId = await saveMaterialJob(resourceId, id, file.name, buffer, selection.data);
+          after(() => continueMaterial(resourceId, id, jobId));
+          return Response.json({task, materialJob:{
+            id: jobId, status: "pending", fileName: file.name,
+            progress: {phase:"extract", targets:selection.data},
+          }});
+        }
         const text=await traceStage('upload.extract_basic',()=>readBasicMaterial(file.name,buffer));
         const next=await importPreparedMaterial(resourceId,id,commandSchema.parse({
           action:'message',operationId,baseVersion,message:'仅提取基本信息',
@@ -168,13 +184,18 @@ async function handlePost(
         after(()=>continueMaterial(resourceId,id,jobId));
         return Response.json({task:next,materialJob:{id:jobId,status:'pending',fileName:file.name}});
       }
-      const material = await traceStage("upload.extract_material", async () =>
-        /\.pdf$/i.test(file.name)
-          ? extractPdfDisclosureUpload(buffer, MAX_DISCLOSURE_IMAGES - task.state.images.length, task.state.images.length, resourceId)
-          : { ...await extractDisclosureWritingMaterial({ fileName: file.name, buffer, cacheScope: resourceId }), images: [] },
-      );
+      const includeImages = !targets || targets.includes("images");
+      const imagesOnly = targets?.length === 1 && targets[0] === "images";
+      const material = await traceStage("upload.extract_material", async () => {
+        // DOCX 图题和附图可直接从文档关系读取，纯图片文档不要求有正文。
+        if (imagesOnly && /\.docx$/i.test(file.name))
+          return { text: "", tables: [], images: [], warnings: [] };
+        if (/\.pdf$/i.test(file.name))
+          return extractPdfDisclosureUpload(buffer, includeImages ? MAX_DISCLOSURE_IMAGES - task.state.images.length : undefined, task.state.images.length, resourceId);
+        return { ...await extractDisclosureWritingMaterial({ fileName: file.name, buffer, cacheScope: resourceId }), images: [] };
+      });
       const { text, tables } = material;
-      if (!text.trim() || disclosureMaterialLength(material) > 120000)
+      if (!imagesOnly && (!text.trim() || disclosureMaterialLength(material) > 120000))
         return Response.json(
           {
             error: "文档为空或超过 12 万字，请拆分材料。文档内附图请单独上传。",
@@ -182,9 +203,9 @@ async function handlePost(
           { status: 422 },
         );
       let imageWarnings: string[] = [...(material.warnings || [])];
-      let embeddedImages: Array<{ name: string; data: Buffer; mime: string; caption?: string; sourceFigureNumber?: number }> = material.images;
-      if (/\.docx$/i.test(file.name)) embeddedImages = extractDocxImages(buffer);
-      if (/\.doc$/i.test(file.name)) {
+      let embeddedImages: Array<{ name: string; data: Buffer; mime: string; caption?: string; sourceFigureNumber?: number }> = includeImages ? material.images : [];
+      if (includeImages && /\.docx$/i.test(file.name)) embeddedImages = extractDocxImages(buffer);
+      if (includeImages && /\.doc$/i.test(file.name)) {
         try {
           const assets = await extractLegacyDocAssets(buffer);
           imageWarnings.push(...assets.warnings);
@@ -251,12 +272,13 @@ async function handlePost(
             operationId,
             baseVersion,
             action: "message",
-            source: { id: operationId, label: file.name.slice(0, 200), text, tables: tables.length ? tables : undefined },
+            source: { id: operationId, label: file.name.slice(0, 200), text: imagesOnly ? "" : text, tables: !imagesOnly && tables.length ? tables : undefined },
             message: `已导入材料：${file.name.slice(0, 200)}${importedImages.length ? `，同时提取 ${importedImages.length} 张内嵌附图，未识别到图片名称的附图请在技术方案步骤补充` : ""}`,
             images: importedImages,
           }),
           false,
           backgroundResource ? `${operationId}:text` : undefined,
+          targets,
         ),
       });
     }

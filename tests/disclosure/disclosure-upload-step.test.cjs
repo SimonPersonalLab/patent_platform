@@ -42,13 +42,14 @@ function uploadRoute(state, imageFormat = {}, material = {}) {
     if(name==='next/server') return {after:action=>deferred.push(action)};
     if(name==='@/modules/disclosure/server/staged-material') return {
       readNativeMaterial:async()=>material.nativeText||'',
-      updateMaterialProgress:async(_r,_t,_id,progress)=>{if(job)job.progress=progress;},
+      updateMaterialProgress:async(_r,_t,_id,progress)=>{if(job)job.progress={...job.progress,...progress};},
       materialJob:async()=>job,
-      saveMaterialJob:async(_r,_t,file_name,data)=>{job={id:crypto.randomUUID(),file_name,data,status:'pending'};return job.id;},
+      saveMaterialJob:async(_r,_t,file_name,data,targets)=>{job={id:crypto.randomUUID(),file_name,data,status:'pending',progress:targets?{phase:'extract',targets}:{}};return job.id;},
       claimMaterialJob:async()=>{if(!job || job.status==='running'||job.status==='done') return null;job.status='running';return job;},
       finishMaterialJob:async(_r,_t,_id,error,warnings)=>{job.status=error?'failed':'done';job.error=error;job.warnings=warnings;},
       readBasicMaterial:async()=>{calls.basic=(calls.basic||0)+1;return '发明名称：温度控制装置';},
-      importPreparedMaterial:async(_owner,_id,command,basic)=>{
+      importPreparedMaterial:async(_owner,_id,command,basic,_replaceFrom,targets)=>{
+        if(targets) calls.targets=targets;
         if(basic) {calls.basicCommand=command;return task;}
         if(command.source.id.endsWith(':text')) {calls.textSavedBeforeVisual=calls.parse===0;task.state.sections.technicalSolution=command.source.text;}
         calls.execute++;calls.command=command;return task;
@@ -129,7 +130,7 @@ function uploadRoute(state, imageFormat = {}, material = {}) {
     Module._load = original;
   }
 }
-function request(name = "test.docx", content, caption) {
+function request(name = "test.docx", content, caption, targets) {
   const form = new FormData();
   form.set(
     "file",
@@ -151,12 +152,53 @@ function request(name = "test.docx", content, caption) {
   form.set("baseVersion", "2");
   form.set("operationId", crypto.randomUUID());
   if (caption !== undefined) form.set("caption",caption);
+  for(const target of targets || []) form.append("targets",target);
   return new Request(
     "http://localhost/api/agent/disclosures/" + taskId + "/upload",
     { method: "POST", body: form },
   );
 }
 const context = { params: Promise.resolve({ id: taskId }) };
+test('按范围上传不提前写入基本信息，失败重试保持同一范围且不导入未勾选的附图',async()=>{
+  const material={failParse:true,nativeText:'正常的原生正文'.repeat(40),images:[{name:'附图.png',data:png,mime:'image/png'}]};
+  const route=uploadRoute(initialState(),{},material);
+  const targets=['inventionName','techBackground'];
+  const response=await route.initialPOST(request('材料.docx',undefined,undefined,targets),context);
+  assert.equal(response.status,200);
+  assert.deepEqual((await response.json()).materialJob.progress.targets,targets);
+  assert.equal(route.calls.basic,undefined);
+  await route.deferred.shift()();
+  const status=async()=>(await (await route.GET(new Request('http://localhost/status'),context)).json()).materialJob;
+  assert.equal((await status()).status,'failed');
+  assert.equal(route.calls.execute,0);
+  material.failParse=false;
+  await route.PATCH(new Request('http://localhost/status',{method:'PATCH'}),context);
+  await route.deferred.shift()();
+  const done=await status();
+  assert.equal(done.status,'done');
+  assert.deepEqual(done.progress.targets,targets);
+  assert.deepEqual(route.calls.targets,targets);
+  assert.equal(route.calls.execute,1);
+  assert.equal(route.calls.assets,0);
+});
+test('只提取 DOCX 附图时无需正文，不读取或回填文字',async()=>{
+  const material={failParse:true,images:[{name:'附图.png',data:png,mime:'image/png'}]};
+  const route=uploadRoute(initialState(),{},material);
+  const response=await route.POST(request('附图.docx',undefined,undefined,['images']),context);
+  assert.equal(response.status,200);
+  assert.equal(route.calls.parse,0);
+  assert.equal(route.calls.assets,1);
+  assert.deepEqual(route.calls.targets,['images']);
+  assert.equal(route.calls.command.source.text,'');
+});
+test('拒绝空值、无效或重复提取项',async()=>{
+  for(const targets of [[''],['unknown'],['technicalSolution','technicalSolution']]){
+    const route=uploadRoute(initialState());
+    const response=await route.initialPOST(request('材料.docx',undefined,undefined,targets),context);
+    assert.equal(response.status,400);
+    assert.equal(route.deferred.length,0);
+  }
+});
 test('重新提取附件跳过相同的已保存图片，只补入遗漏附图',async()=>{
  const state=initialState();state.writingStep=0;state.images=[{id:crypto.randomUUID(),name:'附图1.png',caption:'原图名',detection:'pending',reason:''}];
  const route=uploadRoute(state,{}, {existingAssetData:png,images:[{name:'附图1.png',data:png,mime:'image/png'},{name:'附图2.png',data:png,mime:'image/png'}]});

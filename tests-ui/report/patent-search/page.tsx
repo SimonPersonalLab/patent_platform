@@ -23,6 +23,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/shared/ui/alert";
 import { Badge } from "@/shared/ui/badge";
 import { Search, Eraser, Info, ChevronLeft, ChevronRight, Copy } from "lucide-react";
 import { toast } from "sonner";
+import { formatPublicationNumber } from "@/modules/patents/domain/patent-number";
 
 interface PatentItem {
   id: string;
@@ -385,6 +386,7 @@ export default function PatentSearchTestPage() {
               ) : (
                 result.items.map((patent) => {
                   const isExpanded = expandedId === patent.id;
+                  const publicationNumber = formatPublicationNumber(patent);
                   return (
                     <div
                       key={patent.id}
@@ -394,11 +396,11 @@ export default function PatentSearchTestPage() {
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-2 mb-1">
                             <button
-                              onClick={() => handleCopy(patent.docNumber)}
+                              onClick={() => handleCopy(publicationNumber)}
                               className="font-mono text-sm font-medium text-primary hover:underline"
                               title="点击复制公开号"
                             >
-                              {patent.docNumber}
+                              {publicationNumber}
                             </button>
                             {patent.kind && (
                               <Badge variant="secondary" className={`text-xs ${kindBadgeColor(patent.kind)}`}>

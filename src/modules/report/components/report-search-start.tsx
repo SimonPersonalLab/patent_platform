@@ -56,7 +56,7 @@ export function ReportSearchStart({
           : mode === "file" ? "从交底书中提取技术特征，生成可编辑的检索式。" : "描述关键结构和工作方式，生成可编辑的检索式。"}</p>
         <ReportLoading />
       </div>
-      <div data-edit-container className="input-surface rounded-2xl border border-input bg-card px-3 shadow-sm focus-within:border-ring sm:px-6">
+      <div className="input-surface rounded-2xl border border-input bg-card px-3 shadow-sm focus-within:border-ring sm:px-6">
         <div className="flex min-h-14 flex-wrap items-center justify-between gap-1 border-b py-2 sm:min-h-[4.25rem]">
           <div role="group" aria-label="技术方案来源" className="inline-flex min-w-0 gap-0.5 sm:gap-1">
             {sources.map(({ id, label, icon: Icon }) => (
@@ -113,7 +113,6 @@ export function ReportSearchStart({
               <span className="border-l pl-3">至少 20 字</span>
             </>}
           </div>
-          {mode !== "file" && <div data-edit-toolbar className="flex h-8 w-[100px] shrink-0 justify-end" />}
           <Button size="lg" disabled={busy || !ready} aria-busy={busy} onClick={onSubmit} className="h-11 rounded-lg px-6 max-sm:w-full">
             {busy ? "正在生成…" : <><FileSearch />生成检索式</>}
           </Button>
@@ -182,10 +181,9 @@ export function PatentQueryForm({ draft, onChange, busy, onSubmit, onError, orig
         <p className="text-sm leading-6 text-muted-foreground">按关键词、检索式或公开号查询专利，查看摘要和原文。</p>
         <ReportLoading />
       </div>
-      <div data-edit-container={!grouped || undefined} className="space-y-2">
+      <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
           <label id="manual-query-label" className="font-medium" htmlFor={grouped ? undefined : "manual-query"}>关键词、检索式或公开号</label>
-          {!grouped && <div data-edit-toolbar className="ml-auto flex h-8 w-[100px] shrink-0 justify-end @max-md/search-workbench:order-last" />}
           <div role="group" aria-label="检索式编辑方式" className="inline-flex items-center gap-1 rounded-lg bg-muted p-1 @max-md/search-workbench:[&_button]:px-2 @max-md/search-workbench:[&_svg]:hidden @max-[18rem]/search-workbench:w-full @max-[18rem]/search-workbench:[&_button]:flex-1 @max-[18rem]/search-workbench:[&_button]:justify-center">
             <button type="button" aria-pressed={!grouped} aria-label="文本编辑" disabled={busy}
               className="inline-flex min-h-8 items-center gap-1.5 rounded-md px-3 text-sm text-muted-foreground hover:text-primary disabled:opacity-50 aria-pressed:bg-card aria-pressed:font-medium aria-pressed:text-primary"

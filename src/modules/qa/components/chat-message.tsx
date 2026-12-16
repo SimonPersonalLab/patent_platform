@@ -8,6 +8,7 @@ import remarkGfm from "remark-gfm";
 import { remarkCitationSuperscript } from "../../../shared/markdown/citations";
 import type { RagResult, RagSource } from "@/modules/qa/contracts/rag";
 import { PatentText } from "@/modules/patents/components/patent-text";
+import { createPublicationTextFormatter, formatPublicationNumber } from "@/modules/patents/domain/patent-number";
 
 export interface Message {
   id: string;
@@ -72,9 +73,9 @@ function CollapseCitationButton({
 export function ChatMessage({ message, onAsk, busy }: ChatMessageProps) {
   const isUser = message.role === "user";
   // 保留正文引用编号，兼容历史记录和流式结果的不同返回顺序。
-  const citedPatents = [...(message.rag?.patents || [])].sort(
-    (a, b) => a.number - b.number,
-  );
+  const citedPatents = (message.rag?.patents || [])
+    .map(patent => ({ ...patent, docNumber: formatPublicationNumber(patent) }))
+    .sort((a, b) => a.number - b.number);
   const sourceFiles = message.rag
     ? groupSourcesByFile(message.rag.sources)
     : [];
@@ -82,15 +83,16 @@ export function ChatMessage({ message, onAsk, busy }: ChatMessageProps) {
     (candidate) =>
       !message.rag?.patents?.some((patent) => patent.id === candidate.id),
   );
+  const formatCitations = createPublicationTextFormatter(citedPatents);
 
   return (
     <div
       className={cn(
-        "studio-message w-full px-4 py-4",
+        "studio-message w-full py-4",
         isUser ? "studio-message-user" : "studio-message-assistant",
       )}
     >
-      <div className="mx-auto w-full min-w-0 max-w-3xl">
+      <div className="studio-chat-column">
         <div className={cn("min-w-0 space-y-2", isUser && "ml-auto w-fit max-w-[90%] rounded-[1.4rem] bg-muted px-5 py-3 sm:max-w-[82%]")}>
           <span className="sr-only">{isUser ? "你" : "专利智能助手"}</span>
           <div className="flex items-center gap-2 empty:hidden">
@@ -108,7 +110,7 @@ export function ChatMessage({ message, onAsk, busy }: ChatMessageProps) {
           <div data-answer-body={!isUser ? "" : undefined} className="studio-message-copy text-foreground">
             <ReactMarkdown
               remarkPlugins={
-                isUser ? [remarkGfm] : [remarkGfm, remarkCitationSuperscript]
+                isUser ? [remarkGfm] : [remarkGfm, () => remarkCitationSuperscript(formatCitations)]
               }
               components={{
                 sup: ({ node, ...props }) => (
@@ -299,7 +301,7 @@ export function ChatMessage({ message, onAsk, busy }: ChatMessageProps) {
                   className="mt-2 rounded border border-border px-3 py-2"
                 >
                   <summary className="cursor-pointer text-foreground">
-                    {candidate.docNumber} · {candidate.title}
+                    {formatPublicationNumber(candidate)} · {candidate.title}
                   </summary>
                   <p className="mt-2 whitespace-pre-wrap break-words">
                     摘要：{candidate.abstract || "未收录"}
@@ -329,7 +331,7 @@ export function ChatMessage({ message, onAsk, busy }: ChatMessageProps) {
                 <Lightbulb className="h-4 w-4" aria-hidden="true" />继续问
               </p>
               <div className="flex flex-col gap-2">
-                {message.rag.followUpQuestions.map((question) => (
+                {message.rag.followUpQuestions.map(formatCitations).map((question) => (
                   <button key={question} type="button" disabled={busy} onClick={() => onAsk(question)}
                     className="flex min-h-10 items-center justify-between gap-3 rounded-md border border-border bg-background px-3 py-2 text-left text-sm text-foreground transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50">
                     <span className="break-words">{question}</span>

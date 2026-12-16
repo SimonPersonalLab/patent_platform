@@ -2,7 +2,6 @@ import React from "react";
 import type { Metadata } from "next";
 import { Analytics } from "@vercel/analytics/next";
 import { Toaster } from "@/shared/ui/sonner";
-import { TextEditTools } from "@/shared/ui/text-edit-tools";
 import "./globals.css";
 import "@/shared/ui/notifications.css";
 
@@ -39,7 +38,6 @@ export default function RootLayout({
     <html lang="zh-CN">
       <body className="font-sans antialiased">
         {children}
-        <TextEditTools />
         <Toaster position="top-right" richColors closeButton />
         {process.env.NEXT_PUBLIC_VERCEL_ANALYTICS_ENABLED === "true" && (
           <Analytics />

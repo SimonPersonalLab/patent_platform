@@ -1,4 +1,5 @@
 import { formatClassificationExplanation } from "./classification-display";
+import { formatPublicationNumber } from "@/modules/patents/domain/patent-number";
 
 export type FeatureComparison = {
   targetFeature: string;
@@ -54,12 +55,11 @@ export function summarizeFeatureComparison(mappings: FeatureComparison[]): Compa
 
 export function formatPatentPublicationNumber(patent: {
   docNumber: string;
+  country?: string;
   kind?: string;
   source?: "database" | "uploaded";
 }) {
-  const number = patent.docNumber.trim();
+  const number = formatPublicationNumber(patent);
   if (!number || number.startsWith("用户上传：")) return "公开号未提供";
-  if (/^\d{9}$/.test(number) && /^[ABUS]$/.test(patent.kind || ""))
-    return `CN${number}${patent.kind}`;
   return number;
 }

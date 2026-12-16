@@ -16,6 +16,11 @@ export const sectionKeys = [
 ] as const;
 export const sectionKeySchema = z.enum(sectionKeys);
 export type SectionKey = z.infer<typeof sectionKeySchema>;
+export const materialTargets = [...sectionKeys, "images"] as const;
+export type MaterialTarget = (typeof materialTargets)[number];
+export const materialTargetsSchema = z.array(z.enum(materialTargets))
+  .min(1).max(materialTargets.length)
+  .refine(targets => new Set(targets).size === targets.length);
 export const sectionLabels: Record<SectionKey, string> = {
   inventionName: "发明名称",
   contactPerson: "联系人",
@@ -81,6 +86,12 @@ export const disclosureTableSchema = z.object({
   })).max(2000),
 });
 export type DisclosureTable = z.infer<typeof disclosureTableSchema>;
+export const clipboardRowsSchema = z.array(z.array(z.object({
+  text: z.string().max(3000).regex(/^[^\u0000-\u0008\u000b\u000c\u000e-\u001f]*$/),
+  rowSpan: z.number().int().min(1).max(200),
+  columnSpan: z.number().int().min(1).max(30),
+})).max(30)).min(1).max(200);
+export type ClipboardRows = z.infer<typeof clipboardRowsSchema>;
 export const sourceSchema = z.object({
   id: z.string(),
   label: z.string(),
@@ -310,6 +321,8 @@ export const commandSchema = z
       "restore",
       "image",
       "remove-image",
+      "paste-table",
+      "remove-table",
       "check-images",
       "search-patents",
       "analyze-patents",
@@ -336,6 +349,8 @@ export const commandSchema = z
     image: imageSchema.optional(),
     images: z.array(imageSchema).max(MAX_DISCLOSURE_IMAGES).optional(),
     imageId: z.string().uuid().optional(),
+    tableRows: clipboardRowsSchema.optional(),
+    tableId: z.string().uuid().optional(),
     search: z
       .object({
         keywords: z.array(z.string().trim().min(1).max(100)).min(1).max(8),
@@ -360,6 +375,12 @@ export const commandSchema = z
       ctx.addIssue({ code: "custom", message: "缺少图片" });
     if (value.action === "remove-image" && !value.imageId)
       ctx.addIssue({ code: "custom", message: "缺少图片编号" });
+    if (value.action === "paste-table" || value.action === "remove-table") {
+      if (!value.section || !["techBackground", "technicalSolution", "beneficialEffects", "protectionPoints"].includes(value.section))
+        ctx.addIssue({ code: "custom", message: "请选择放置表格的正文章节" });
+      if (value.action === "paste-table" ? !value.tableRows : !value.tableId)
+        ctx.addIssue({ code: "custom", message: "缺少表格内容或编号" });
+    }
     if (value.action === "search-patents" && !value.search)
       ctx.addIssue({ code: "custom", message: "请输入至少一个检索关键词" });
     if (

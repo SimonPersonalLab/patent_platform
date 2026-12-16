@@ -8,6 +8,7 @@ import { generateProtectionPoints } from "@/modules/disclosure/server/services/p
 import { organizeDisclosureMaterials } from "@/modules/disclosure/server/services/material-organization/service";
 import { generateKeywordsExplanation } from "@/modules/disclosure/server/services/explanation-of-keywords/service";
 import { detectImageProperties } from "@/modules/disclosure/server/services/image-detection/service";
+import { ImageDetectionError, withImageDetectionBudget } from "@/modules/disclosure/server/services/image-detection/attempt";
 import { imageSize } from "./images";
 import { imageFormatSchema, passesImageFormat } from "../domain/image-format-policy";
 import { z } from "zod";
@@ -28,8 +29,10 @@ import { getUserChapter, applyExtractedUserChapters } from "../domain/chapter-po
 import { sectionLabels } from "../contracts";
 import { mapWithConcurrency } from "./concurrency";
 import { isSourceAbbreviation, commonAbbreviations, hasChineseAnnotation } from "../domain/abbreviation";
+import { isSourceTechnicalTerm } from "../domain/technical-terms";
 import { assertOperationActive } from "@/infrastructure/operations/cancellation";
 import { checkDocumentLogic } from "./services/document-logic/service";
+import { sectionWithTables } from "../domain/disclosure-tables";
 import { hasSummaryPoints } from "../domain/optimized-text-format";
 import { hasMeaningfulChapterOptimization, hasMeaningfulOptimization, optimizationNotNeeded } from "../domain/optimization-value";
 
@@ -117,62 +120,59 @@ export async function runDisclosureFeature(
   );
   const solution = getUserTechnicalSolution(state);
   if (feature === "images") {
-    next.imageChecks = await mapWithConcurrency(
-      state.images,
+    const imageId = input.command.action === "check-images" ? input.command.imageId : undefined;
+    const images = imageId ? state.images.filter(image => image.id === imageId) : state.images;
+    next.imageChecks = await withImageDetectionBudget(() => mapWithConcurrency(
+      images,
       2,
       async (image) => {
+        assertOperationActive();
         const asset = input.imageAssets?.find((item) => item.id === image.id);
-        let detection: "passed" | "warning" | "failed" = "failed";
-        let reason = "图片原文件缺失，请重新上传。";
-        let imageType: DisclosureState["images"][number]["imageType"];
-        let review = image.review;
-        if (asset) {
-          const imageUrl = `data:${asset.mime};base64,${asset.base64}`;
-          let combinedResult;
-          try {
-            imageSize(Buffer.from(asset.base64, "base64"));
-            combinedResult = await detectImageProperties({
-              imageUrl,
-              caption: image.caption,
-              technicalSolution: state.sections.technicalSolution,
-            });
-          } catch {
-            // 模型调用失败时保留原图，两个结果均明确未完成。
-          }
-          try {
-            const result = imageFormatSchema.parse(combinedResult);
-            imageType = result.imageType;
-            detection = passesImageFormat(result) ? "passed" : "warning";
-            reason = result.reason.slice(0, 2000);
-          } catch {
-            reason = "图片格式检测未完成，请重试。";
-          }
-          const parsedReview = imageReviewSchema.safeParse(
-            combinedResult?.review,
-          );
-          if (parsedReview.success) review = parsedReview.data;
-          else {
-            review = {
-              status: "failed",
-              summary: "图文核验未完成，请重试。",
-              detectedLabels: [],
-              issues: ["图像服务暂不可用。"],
-            };
-          }
-        } else
-          review = {
-            status: "failed",
-            summary: reason,
-            detectedLabels: [],
-            issues: [reason],
-          };
-        return { id: image.id, detection, reason, review, imageType };
+        const failed = (reason: string) => ({
+          id: image.id, detection: "failed" as const, reason,
+          review: { status: "failed" as const, summary: reason, detectedLabels: [], issues: [] },
+        });
+        if (!asset) return failed("图片原文件缺失，请重新上传。");
+        try {
+          imageSize(Buffer.from(asset.base64, "base64"));
+        } catch {
+          return failed("图片格式或尺寸无效，请重新上传不超过 4000 万像素的 PNG 或 JPEG 图片。");
+        }
+        let combined;
+        try {
+          combined = await detectImageProperties({
+            imageUrl: `data:${asset.mime};base64,${asset.base64}`,
+            caption: image.caption,
+            technicalSolution: state.sections.technicalSolution,
+          });
+        } catch (error) {
+          assertOperationActive();
+          return failed(error instanceof ImageDetectionError ? error.message : "图片检测未完成，原图已保留，请稍后重试。");
+        }
+        const format = imageFormatSchema.safeParse(combined);
+        const review = imageReviewSchema.safeParse(combined?.review);
+        return {
+          id: image.id,
+          detection: !format.success ? "failed" as const : passesImageFormat(format.data) ? "passed" as const : "warning" as const,
+          reason: format.success ? format.data.reason.slice(0, 2000) : "图片格式检测未完成，请重试。",
+          imageType: format.data?.imageType,
+          review: review.success ? review.data : failed("图文核验未完成，请重试。").review,
+        };
       },
-    );
+    ));
+    if (input.command.action === "check-images") {
+      const failed = next.imageChecks.filter(item => item.detection === "failed" || item.review?.status === "failed").length;
+      next.reply = failed ? `有 ${failed} 张图片未完成检测，请查看对应图片的提示并重试。` : "附图检测已完成，请查看各图片的检测结果。";
+    }
     return next;
   }
   if (feature === "terms") {
-    if (!solution.trim()) return next;
+    const explicit = input.command.action === "explain-terms";
+    const source = explicit ? sectionWithTables(state, "technicalSolution") : solution;
+    if (!source.trim()) {
+      if (explicit) next.reply = "请先填写技术方案，再提取术语。";
+      return next;
+    }
     try {
       const output = z
         .object({
@@ -182,19 +182,29 @@ export async function runDisclosureFeature(
         })
         .parse(
           await generateKeywordsExplanation({
-            techSolution: state.sections.technicalSolution || solution,
+            techSolution: source,
+            ...(explicit ? { includeTechnicalTerms: true } : {}),
           }),
         );
-      const existing = (state.keywords || []).filter(item => item.definition.trim() || (!commonAbbreviations.has(item.term.toUpperCase()) && !hasChineseAnnotation(item.term, solution)));
-      const seen = new Set(existing.map((item) => item.term.toUpperCase()));
+      const existing = (state.keywords || []).filter(item => explicit || item.definition.trim() || (!commonAbbreviations.has(item.term.toUpperCase()) && !hasChineseAnnotation(item.term, source)));
+      const seen = new Set(existing.map((item) => item.term.trim().toUpperCase()));
       const added = output.keywords.flatMap(({ term }) => {
-        if (!isSourceAbbreviation(term, solution) || seen.has(term.toUpperCase())) return [];
+        term = term.trim();
+        if (seen.has(term.toUpperCase())) return [];
+        if (!isSourceAbbreviation(term, source) && !(explicit && isSourceTechnicalTerm(term, source))) return [];
         seen.add(term.toUpperCase());
         return [{ term, definition: "" }];
       });
       next.keywords = keywordDefinitionsSchema.parse([...existing, ...added].slice(0, 30));
+      if (explicit) {
+        const count = next.keywords.length - existing.length;
+        next.reply = count ? `新增 ${count} 个术语，请核对并填写释义。` : "未找到新的技术术语或需要解释的英文缩写，可手动添加。";
+        if (count < added.length) next.reply += "术语已达 30 个上限，其他候选未加入。";
+      }
     } catch {
-      addFailure(next, "technicalSolution", "英文缩写提取");
+      assertOperationActive();
+      addFailure(next, "technicalSolution", explicit ? "术语提取" : "英文缩写提取");
+      if (explicit) next.reply = "术语提取未完成，已保留已有术语和释义，请稍后重试。";
     }
     return next;
   }
@@ -416,12 +426,18 @@ export async function runDisclosureFeature(
   } else if (feature === "problems") {
     try {
       if (input.command.action === "check" && state.writingStep === 4) {
-        const issues = await checkDocumentLogic(state.sections);
+        const issues = await checkDocumentLogic({
+          ...state.sections,
+          techBackground: sectionWithTables(state, "techBackground"),
+          technicalSolution: sectionWithTables(state, "technicalSolution"),
+          beneficialEffects: sectionWithTables(state, "beneficialEffects"),
+          protectionPoints: sectionWithTables(state, "protectionPoints"),
+        });
         next.issues.push(...issues);
         next.reply = issues.length ? "章节逻辑核查完成，请查看提示。" : "章节逻辑核查完成，未发现明确的章节冲突。";
         return next;
       }
-      const review = await analyzeDisclosureProblems({ technicalSolution: state.sections.technicalSolution || solution });
+      const review = await analyzeDisclosureProblems({ technicalSolution: sectionWithTables(state, "technicalSolution") || solution });
       addProblemIssues(next, review.text);
       next.figureRequirements = review.figureRequirements;
       if (input.command.action === "check" || input.command.action === "check-solution")

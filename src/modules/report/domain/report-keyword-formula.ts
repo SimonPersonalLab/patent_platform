@@ -3,6 +3,7 @@ import { buildIpcFormula, KEYWORD_INPUT_ROUTE_ID, MAX_FORMULA_KEYWORDS, normaliz
 import { parsePatentFormula, type PatentFormulaNode } from "@/modules/patent-search/domain/formula";
 import { keywordFields, normalizeIpc } from "@/modules/patent-search/domain/query";
 import type { Json } from "@/modules/patent-search/contracts/opensearch";
+import { keywordInputSchema } from "./keyword-input";
 
 export type ReportSearchMode = "keywords" | "keywords_ipc" | "ipc";
 
@@ -24,6 +25,9 @@ export function reportSearchMode(route: ReportRoute): ReportSearchMode {
 }
 
 export const reportIpcCodes = (route: ReportRoute) => reportSearchMode(route) === "keywords" ? [] : route.ipcCodes || [];
+
+/** 优先使用编辑器中的分组（含手动清空），兼容旧记录只在已确认查询中保存分组的情况。 */
+export const reportKeywordGroups = (route: ReportRoute) => route.keywordGroups ?? route.keywordQuery?.groups;
 
 /** 普通报告以保存的检索式为准，兼容带 IPC/CPC 字段的历史检索式。 */
 export function searchFormulaClassificationCodes(formula: string): string[] {
@@ -62,7 +66,7 @@ export function buildReportKeywordFormula(keywords: string[], ipcCodes: string[]
 export function reportFeatureFormula(route: ReportRoute) {
   if (route.formulaMode === "manual") return route.formula || "";
   if (route.searchMode === "ipc") return buildIpcFormula(route.ipcCodes || []);
-  return route.keywords?.length ? buildReportKeywordFormula(route.keywords, reportIpcCodes(route), route.keywordGroups || route.keywordQuery?.groups) : "";
+  return route.keywords?.length ? buildReportKeywordFormula(route.keywords, reportIpcCodes(route), reportKeywordGroups(route)) : "";
 }
 
 /** 与逐特征检索保持一致，各技术特征取并集，每条表达式保留自己的括号和排除条件。 */
@@ -106,7 +110,7 @@ export function applyReportFormula<T extends ReportRoute & { keywords: string[];
 
 /** 切换方式时保留手动布尔逻辑；IPC候选不因停用而删除。 */
 export function setReportSearchMode<T extends ReportRoute & { keywords: string[]; ipcCodes: string[] }>(route: T, searchMode: ReportSearchMode): T {
-  const next = { ...route, searchMode, keywordQuery: undefined, queryStatus: "pending_validation" as const };
+  const next = { ...route, searchMode, keywordGroups: reportKeywordGroups(route), keywordQuery: undefined, queryStatus: "pending_validation" as const };
   if (searchMode === reportSearchMode(route)) return { ...next, formula: reportFeatureFormula(next) };
   if (searchMode === "ipc") {
     const savedKeywordFormula = route.formulaMode === "manual" ? setReportSearchMode(route, "keywords").formula : undefined;
@@ -134,6 +138,49 @@ export function setReportSearchMode<T extends ReportRoute & { keywords: string[]
 type FeatureRoute = RetrievalPlan["routes"][number];
 type FormulaTerm = Extract<PatentFormulaNode, { type: "term" }>;
 
+/** 记录第一次编辑前的条件，后续修改、暂存和返回上一步都沿用同一份。 */
+export function rememberReportTerms(route: FeatureRoute, next: FeatureRoute): FeatureRoute {
+  const { keywords, keywordStatus, ipcCodes, ipcCandidates, searchMode, formulaMode, formula, savedKeywordFormula } = route;
+  return {
+    ...next,
+    initialTerms: route.initialTerms ?? {
+      keywords, keywordStatus, keywordGroups: reportKeywordGroups(route), ipcCodes, ipcCandidates,
+      searchMode, formulaMode, formula, savedKeywordFormula,
+    },
+  };
+}
+
+export function resetReportTerms(route: FeatureRoute): FeatureRoute {
+  const initial = route.initialTerms;
+  if (!initial) return route;
+  // 经过 JSON 保存的可选字段可能缺失，必须清除本次编辑产生的手动式和分组。
+  const restored: FeatureRoute = {
+    ...route, initialTerms: undefined, keywords: initial.keywords, keywordGroups: initial.keywordGroups,
+    keywordStatus: initial.keywordStatus, ipcCodes: initial.ipcCodes, ipcCandidates: initial.ipcCandidates,
+    searchMode: initial.searchMode, formulaMode: initial.formulaMode, formula: initial.formula,
+    savedKeywordFormula: initial.savedKeywordFormula, keywordQuery: undefined, queryStatus: "pending_validation",
+  };
+  return { ...restored, formula: reportFeatureFormula(restored) };
+}
+
+/** 每个新增正向词独立推荐。手动式中只出现在 NOT 下的词不触发请求。 */
+export function addedReportKeywords(route: FeatureRoute): string[] {
+  if (!route.initialTerms || reportSearchMode(route) === "ipc") return [];
+  const original = new Set(route.initialTerms.keywords.map(word => word.toLowerCase()));
+  const additions = route.keywords.filter(word => !original.has(word.toLowerCase()));
+  if (!additions.length || route.formulaMode !== "manual") return additions;
+  if (!route.formula) return [];
+  const positive = new Set<string>();
+  try {
+    const { tree } = readReportFormula(route.formula, reportKeywordLimit(route), true);
+    renderReportTree(tree, (node, text, negative) => {
+      if (!negative && node.field !== "IPC") positive.add(node.value.toLowerCase());
+      return text;
+    });
+  } catch { return []; }
+  return additions.filter(word => positive.has(word.toLowerCase()));
+}
+
 // 手动式按语法树替换完整词项，避免改动同名子串或丢失 NOT、括号和分类号。
 function renderReportTree(
   node: PatentFormulaNode,
@@ -152,6 +199,62 @@ function renderReportTree(
   const right = renderReportTree(node.right, edit, negative);
   if (!left || !right) return left || right;
   return `(${left} ${node.type === "and" ? "AND" : "OR"} ${right})`;
+}
+
+export function removeReportTerm(route: FeatureRoute, kind: "keyword" | "ipc", value: string): FeatureRoute {
+  return removeReportTerms(route, kind === "ipc" ? { ipcCodes: [value] } : { keywords: [value] });
+}
+
+/** 一次裁剪全部选中的词项，避免分步删除改变中间检索模式或手动式中的布尔关系。 */
+export function removeReportTerms(route: FeatureRoute, selection: { keywords?: string[]; ipcCodes?: string[] }): FeatureRoute {
+  const words = new Set(selection.keywords?.map(word => word.toLowerCase()));
+  const codes = new Set(selection.ipcCodes?.map(normalizeIpc));
+  const keywords = route.keywords.filter(word => !words.has(word.toLowerCase()));
+  const ipcCodes = route.ipcCodes.filter(code => !codes.has(normalizeIpc(code)));
+  if (keywords.length === route.keywords.length && ipcCodes.length === route.ipcCodes.length) return route;
+  const mode = reportSearchMode(route);
+  const searchMode = !ipcCodes.length ? "keywords" : !keywords.length ? "ipc" : mode;
+  const prune = (formula: string) => {
+    const { tree } = readReportFormula(formula, reportKeywordLimit(route), true);
+    return renderReportTree(tree, (node, text) => {
+      const removed = node.field === "IPC" ? codes.has(normalizeIpc(node.value)) : words.has(node.value.toLowerCase());
+      return removed ? "" : text;
+    });
+  };
+  const saved = words.size && route.savedKeywordFormula
+    ? prune(route.savedKeywordFormula) || undefined : route.savedKeywordFormula;
+  const next: FeatureRoute = {
+    ...route, keywords, ipcCodes, searchMode,
+    keywordGroups: normalizeKeywordGroups(keywords, reportKeywordGroups(route)),
+    keywordQuery: undefined, keywordStatus: keywords.length ? route.keywordStatus : "needs_confirmation",
+    ipcCandidates: route.ipcCandidates?.filter(item => !codes.has(normalizeIpc(item.code))),
+    savedKeywordFormula: searchMode === "ipc" ? saved : undefined,
+    formulaMode: "auto", queryStatus: "pending_validation",
+  };
+  const manual = mode === "ipc" && searchMode === "keywords" ? saved
+    : route.formulaMode === "manual" && route.formula ? prune(route.formula) : undefined;
+  if (manual) return { ...next, formulaMode: "manual", formula: manual };
+  return { ...next, formula: reportFeatureFormula(next) };
+}
+
+export function addReportKeywords(route: FeatureRoute, input: string): FeatureRoute {
+  const parsed = keywordInputSchema.safeParse(input);
+  if (!parsed.success) throw new Error(parsed.error.issues[0].message);
+  const existing = new Set(route.keywords.map(word => word.toLowerCase()));
+  const additions = parsed.data.filter(word => !existing.has(word.toLowerCase()));
+  if (!additions.length) throw new Error("关键词已存在");
+  const keywords = [...route.keywords, ...additions];
+  const limit = reportKeywordLimit(route);
+  if (keywords.length > limit) throw new Error(`最多保留 ${limit} 个关键词`);
+  const active = reportSearchMode(route) === "ipc" ? setReportSearchMode(route, "keywords_ipc") : route;
+  const keywordGroups = normalizeKeywordGroups(keywords, reportKeywordGroups(active));
+  if (active.formulaMode === "manual" && active.formula) {
+    const terms = additions.map(word => JSON.stringify(word)).join(" AND ");
+    return { ...applyReportFormula(active, `(${active.formula}) AND ${terms}`), keywordGroups };
+  }
+  const next: FeatureRoute = { ...active, keywords, keywordGroups,
+    keywordQuery: undefined, keywordStatus: "ready", queryStatus: "pending_validation" };
+  return { ...next, formula: reportFeatureFormula(next) };
 }
 
 export function addReportIpc(route: FeatureRoute, input: string): FeatureRoute {
@@ -174,15 +277,15 @@ export function addReportIpc(route: FeatureRoute, input: string): FeatureRoute {
     });
     // 添加分类号不会改变关键词组。保留分组后，已选拓展词仍能从原组取消。
     const updated = applyReportFormula(route, inserted ? formula : `(${route.formula}) AND ${clause}`);
-    return { ...updated, keywordGroups: route.keywordGroups, ipcCandidates: route.ipcCandidates };
+    return { ...updated, keywordGroups: reportKeywordGroups(route), ipcCandidates: route.ipcCandidates };
   }
   return setReportSearchMode({ ...route, ipcCodes }, mode === "ipc" || !route.keywords.length ? "ipc" : "keywords_ipc");
 }
 
 export function toggleReportExpansion(route: FeatureRoute, source: string, term: string): FeatureRoute {
   const active = reportSearchMode(route) === "ipc" ? setReportSearchMode(route, "keywords_ipc") : route;
-  const groups = normalizeKeywordGroups(active.keywords, active.keywordGroups || active.keywordQuery?.groups);
-  const group = groups.find(item => item.keywords[0] === source);
+  const groups = normalizeKeywordGroups(active.keywords, reportKeywordGroups(active));
+  const group = groups.find(item => item.keywords.includes(source));
   if (!group || term === source || /["*\r\n]/u.test(term) || !term.trim()) throw new Error("请核对拓展词");
   const selected = group.keywords.includes(term);
   if (!selected && active.keywords.some(word => word.toLowerCase() === term.toLowerCase())) throw new Error("关键词已存在");

@@ -2,7 +2,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { chromium } = require("playwright");
 
-test("文献添加、文件校验、编辑工具和提醒", async t => {
+test("文献添加、文件校验、原生编辑快捷键和提醒", async t => {
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ baseURL: process.env.REPORT_TEST_BASE_URL || "http://localhost:3000",
@@ -37,32 +37,31 @@ test("文献添加、文件校验、编辑工具和提醒", async t => {
   const input = page.locator("#report-numbers");
   const list = page.getByRole("list", { name: "已添加的对比文献" });
   const solution = "在电池上盖开有沉口的蓄电池检测电路板槽，槽内有供插入电路板的槽道。";
+  const noEditTools = async () => {
+    assert.equal(await page.getByRole("group", { name: "文本编辑工具" }).count(), 0);
+    assert.equal(await page.getByRole("button", { name: /^(复制文本|粘贴文本|撤销编辑)$/ }).count(), 0);
+  };
+  await target.click();
   await target.fill(solution + number);
+  await noEditTools();
   await target.evaluate((el, i) => el.setSelectionRange(i, el.value.length), solution.length);
-  await button("复制文本").click();
-  await notice("已复制").waitFor();
+  await target.press("ControlOrMeta+c");
   await input.fill("CN1");
   await input.selectText();
-  await button("粘贴文本").click();
+  await input.press("ControlOrMeta+v");
   await page.waitForFunction(n => document.querySelector("#report-numbers").value === n, number);
-  await button("撤销编辑").click();
+  await input.press("ControlOrMeta+z");
+  await noEditTools();
   assert.equal(await input.inputValue(), "CN1");
   assert.equal(await target.inputValue(), solution + number);
   await button("添加公开号").click();
-  const invalid = notice("格式有误");
-  await invalid.hover();
-  await notice("已复制").waitFor({ state: "detached" });
-  assert.ok(await invalid.isVisible(), "悬停错误提醒时，先前的成功提示仍会自动消失");
   await close("格式有误");
   assert.deepEqual(lookup, []);
   await target.fill(solution);
   await page.evaluate(() => navigator.clipboard.writeText("x".repeat(501)));
-  await input.focus();
-  await button("粘贴文本").click();
-  const warning = notice("粘贴后超过");
-  await warning.waitFor();
-  await warning.waitFor({ state: "detached", timeout: 3100 });
-  assert.equal(await input.inputValue(), "CN1");
+  await input.selectText();
+  await input.press("ControlOrMeta+v");
+  assert.equal((await input.inputValue()).length, 500);
   await input.fill(number.toLowerCase());
   await button("添加公开号").click();
   await list.getByText(number).waitFor();
@@ -94,12 +93,8 @@ test("文献添加、文件校验、编辑工具和提醒", async t => {
   await button("移除 " + number).click();
   assert.equal(await list.count(), 0);
   assert.ok(await button("生成检索报告").isDisabled());
-  await page.evaluate(() => {
-    Object.defineProperty(navigator.clipboard, "readText", { value: () => Promise.reject(new Error("denied")) });
-  });
   await target.focus();
-  await button("粘贴文本").click();
-  await close("无法读取剪贴板");
+  await noEditTools();
   assert.equal(await target.inputValue(), solution);
   assert.deepEqual(errors, []);
 });

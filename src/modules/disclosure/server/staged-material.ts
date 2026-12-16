@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { ensureMastraStore, mastraStore } from "@/infrastructure/database/mastra-store";
-import { commandSchema, stateSchema, type DisclosureCommand, type ModelResult } from "../contracts";
+import { commandSchema, initialState, sectionKeys, sectionLabels, stateSchema, type DisclosureCommand, type MaterialTarget, type ModelResult } from "../contracts";
 import { extractDisclosureSections } from "../domain/material-sections";
-import { applyModelResult } from "../domain/quality";
+import { applyModelResult, checkDisclosure } from "../domain/quality";
+import { saveDisclosureWritingStep } from "../domain/writing-flow";
+import { isPastedTableSource } from "../domain/disclosure-tables";
 import { organizeDisclosureMaterials } from "./services/material-organization/service";
 import { renderDisclosurePages } from "./services/disclosure-parse/page-renderer";
 import { recognizeDisclosurePage, canReuseNativeText } from "./services/disclosure-parse/multimodal-parser";
@@ -21,13 +23,13 @@ async function ready() {
 }
 export async function materialJob(resource: string, task: string, payload=false) {
   await ready();
-  return mastraStore.db.oneOrNone<{id:string;file_name:string;data:Buffer|null;status:string;error:string|null;warnings:string[];progress?:{phase:string;completed?:number;total?:number;operationId?:string}}>(
+  return mastraStore.db.oneOrNone<{id:string;file_name:string;data:Buffer|null;status:string;error:string|null;warnings:string[];progress?:{phase:string;targets?:MaterialTarget[];summary?:string;completed?:number;total?:number;operationId?:string}}>(
     `SELECT j.id,j.file_name,j.status,j.error,j.warnings,j.progress,CASE WHEN $3 THEN j.data ELSE NULL END AS data
      FROM mastra_agent.disclosure_material_jobs j JOIN mastra_agent.disclosure_tasks t ON t.id=j.task_id
      WHERE j.task_id=$1 AND j.resource_id=$2 AND t.expires_at>NOW()`, [task, resource, payload]);
 }
 export async function updateMaterialProgress(resource:string,task:string,id:string,progress:{phase:string;completed?:number;total?:number;operationId?:string}) {
-  await mastraStore.db.none(`UPDATE mastra_agent.disclosure_material_jobs SET progress=$4::jsonb,updated_at=NOW() WHERE task_id=$1 AND resource_id=$2 AND id=$3`,[task,resource,id,JSON.stringify(progress)]);
+  await mastraStore.db.none(`UPDATE mastra_agent.disclosure_material_jobs SET progress=(progress - 'completed' - 'total') || $4::jsonb,updated_at=NOW() WHERE task_id=$1 AND resource_id=$2 AND id=$3`,[task,resource,id,JSON.stringify(progress)]);
 }
 
 /** 原生正文阶段不渲染页面、不调用视觉模型。扫描件留给后续识别。 */
@@ -39,20 +41,21 @@ export async function readNativeMaterial(name:string,data:Buffer):Promise<string
   const {extractDisclosureText,extractLegacyDocText}=await import('./services/disclosure-parse/service');
   return normalizePatentSpecification(/\.docx$/i.test(name)?await extractDisclosureText(data):await extractLegacyDocText(data));
 }
-export async function saveMaterialJob(resource:string, task:string, name:string, data:Buffer) {
+export async function saveMaterialJob(resource:string, task:string, name:string, data:Buffer, targets?:MaterialTarget[]) {
   await ready();
   const id=randomUUID();
-  await mastraStore.db.none(`INSERT INTO mastra_agent.disclosure_material_jobs(task_id,id,resource_id,file_name,data,status)
-    VALUES($1,$2,$3,$4,$5,'pending') ON CONFLICT(task_id) DO UPDATE SET id=$2,file_name=$4,data=$5,status='pending',error=NULL,progress='{}'::jsonb,warnings='[]'::jsonb,updated_at=NOW()`,[task,id,resource,name,data]);
+  await mastraStore.db.none(`INSERT INTO mastra_agent.disclosure_material_jobs(task_id,id,resource_id,file_name,data,status,progress)
+    VALUES($1,$2,$3,$4,$5,'pending',$6::jsonb) ON CONFLICT(task_id) DO UPDATE SET id=$2,file_name=$4,data=$5,status='pending',error=NULL,progress=EXCLUDED.progress,warnings='[]'::jsonb,updated_at=NOW()`,
+    [task,id,resource,name,data,JSON.stringify(targets ? {phase:"extract",targets} : {})]);
   return id;
 }
 export async function claimMaterialJob(resource:string, task:string, id:string) {
   return mastraStore.db.oneOrNone(`UPDATE mastra_agent.disclosure_material_jobs SET status='running',error=NULL,updated_at=NOW()
     WHERE task_id=$1 AND resource_id=$2 AND id=$3 AND (status IN ('pending','failed') OR (status='running' AND updated_at<NOW()-INTERVAL '1 hour')) RETURNING id`,[task,resource,id]);
 }
-export async function finishMaterialJob(resource:string, task:string, id:string, error?:string, warnings:string[]=[]) {
-  await mastraStore.db.none(`UPDATE mastra_agent.disclosure_material_jobs SET status=$4,error=$5,warnings=$6::jsonb,updated_at=NOW()
-    WHERE task_id=$1 AND resource_id=$2 AND id=$3`,[task,resource,id,error?'failed':'done',error||null,JSON.stringify(warnings)]);
+export async function finishMaterialJob(resource:string, task:string, id:string, error?:string, warnings:string[]=[], summary?:string) {
+  await mastraStore.db.none(`UPDATE mastra_agent.disclosure_material_jobs SET status=$4,error=$5,warnings=$6::jsonb,progress=progress || $7::jsonb,updated_at=NOW()
+    WHERE task_id=$1 AND resource_id=$2 AND id=$3`,[task,resource,id,error?'failed':'done',error||null,JSON.stringify(warnings),JSON.stringify({summary})]);
 }
 
 /** 先读可用文字层；扫描件仅识别前两页，剩余页面留给后台。 */
@@ -86,21 +89,31 @@ export async function readBasicMaterial(name:string, data:Buffer) {
   return text.join("\n\n");
 }
 
-/** 模型调用在任务锁之外完成；入库时只填空白项，不覆盖用户已经填写的内容。 */
-export async function importPreparedMaterial(resource:string, id:string, raw:DisclosureCommand, basic=false, replaceFrom?:string) {
+/** 指定范围时只从新附件取材。旧客户端仍使用分阶段填空模式。 */
+export async function importPreparedMaterial(resource:string, id:string, raw:DisclosureCommand, basic=false, replaceFrom?:string, targets?:MaterialTarget[]) {
   const baseline=await getDisclosureTask(resource,id);
   if(!baseline || !raw.source) throw new Error("材料任务不存在");
   if(baseline.state.sources.some(source=>source.id===raw.source!.id)) return baseline;
-  const input=stateSchema.parse(baseline.state);
+  const selected = targets && sectionKeys.filter(key => targets.includes(key));
+  const input=selected ? initialState() : stateSchema.parse(baseline.state);
   input.sources=input.sources.filter(source=>!source.label.startsWith('基本信息预读：') && source.id!==raw.source!.id && source.id!==replaceFrom);
   input.sources.push(raw.source);
-  const result:ModelResult=basic ? extractDisclosureSections(input) : await organizeDisclosureMaterials({state:input,instruction:raw.message});
+  const result:ModelResult=basic ? extractDisclosureSections(input) : await organizeDisclosureMaterials({
+    state:input, sections:selected,
+    instruction:selected ? `只提取以下栏目，未找到的栏目留空。\n${selected.map(key => sectionLabels[key]).join("、")}` : raw.message,
+  });
   const extractionFailure=result.issues.find(issue=>/材料/.test(issue.message)&&/未完成|失败|异常/.test(issue.message));
   if(!basic && extractionFailure) throw new Error(extractionFailure.message);
   if(basic) {
     result.patches=result.patches.filter(patch=>['inventionName','contactPerson','applicationType','technicalField'].includes(patch.section));
     result.technicalSolutionQuotes=undefined;
   }
+  // 先在独立空稿上执行原有引文、格式、表格校验，失败或缺失的项不能清空原稿。
+  const extracted = selected && applyModelResult(input, {
+    ...result,
+    patches: result.patches.filter(patch => selected.includes(patch.section)),
+    technicalSolutionQuotes: selected.includes("technicalSolution") ? result.technicalSolutionQuotes : undefined,
+  }, raw);
   for(let attempt=0;attempt<4;attempt++) {
     assertOperationActive();
     const current=await getDisclosureTask(resource,id);
@@ -110,6 +123,42 @@ export async function importPreparedMaterial(resource:string, id:string, raw:Dis
     if(!claimed) { await new Promise(resolve=>setTimeout(resolve,250)); continue; }
     try {
       let state=stateSchema.parse(claimed.state);
+      if (selected && extracted && targets) {
+        const filled = selected.filter(key => extracted.sections[key].trim());
+        const changed = Object.fromEntries(filled.map(key => [key, extracted.sections[key]]));
+        state = saveDisclosureWritingStep(state, {
+          action: "save-step", operationId: command.operationId, baseVersion: command.baseVersion,
+          sections: changed, message: "",
+        });
+        // 保留附件引文的可追溯性，避免把提取的方案标记为手工输入。
+        const tables = extracted.tablePlacements || [];
+        const replaced = new Set([...filled, ...tables.map(table => table.section)]);
+        state.sources = state.sources.filter(source =>
+          !filled.some(key => source.label === `用户编辑：${key}` || source.label === `用户材料：${key}`));
+        state.sources.push(...extracted.sources.filter(source =>
+          source.id === raw.source!.id || filled.some(key => source.label === `用户材料：${key}`)));
+        if (filled.includes("technicalSolution")) {
+          state.technicalSolutionQuotes = extracted.technicalSolutionQuotes;
+          state.solutionBlocks = extracted.solutionBlocks;
+        }
+        state.tablePlacements = [
+          ...(state.tablePlacements || []).filter(item => !replaced.has(item.section) || isPastedTableSource(item.sourceId)),
+          ...tables,
+        ];
+        if (targets.includes("images")) state.images.push(...(raw.images || []));
+        state.materialExtractionIssue = null;
+        state.issues = checkDisclosure(state);
+        state.stage = state.issues.length ? "draft" : "ready";
+        const missing = selected.filter(key => !replaced.has(key)).map(key => sectionLabels[key]);
+        const message = [
+          selected.length ? `已提取 ${replaced.size} 项文字内容。` : "",
+          missing.length ? `未提取到${missing.join("、")}，已保留原文。` : "",
+          targets.includes("images") ? `新增 ${raw.images?.length || 0} 张附图。` : "",
+        ].join("");
+        state.messages = [...state.messages, {id:command.operationId,role:"assistant" as const,text:message}].slice(-300);
+        assertOperationActive();
+        return await commitDisclosure(resource,id,command,stateSchema.parse(state));
+      }
       if(replaceFrom) {
         for(const section of ['techBackground','beneficialEffects','protectionPoints'] as const) {
           if(result.patches.some(p=>p.section===section) && !state.sources.some(s=>s.label===`用户编辑：${section}`) && state.sources.some(s=>s.label===`用户材料：${section}`&&s.id.endsWith(replaceFrom))) {

@@ -86,3 +86,30 @@ test("历史单式按当前预览原样带入，不添加额外条件", context 
   view().button("确认").onClick();
   assert.deepEqual(view().confirmed, [formula]);
 });
+
+test("单个技术特征可选择两组关键词共同检索，保留同义词和分类范围，重新打开恢复完整检索式", context => {
+  const single = { ...plan, routes: [{
+    id: "one", featureId: "F1", keywords: ["移动机器人", "激光雷达", "LiDAR", "IMU", "融合定位"],
+    keywordGroups: [{ keywords: ["移动机器人"], operator: "AND" },
+      { keywords: ["激光雷达", "LiDAR"], operator: "OR" }],
+    searchMode: "keywords_ipc", ipcCodes: ["G01S", "G01C"],
+  }] };
+  const view = picker(context, { plan: single });
+  assert.deepEqual(view().boxes.map(box => box.checked), [true, true, true, true]);
+  view().button("激光雷达 AND IMU").onClick();
+  assert.deepEqual(view().boxes.map(box => box.checked), [false, true, true, false]);
+  view().button("确认").onClick();
+  assert.equal(view().confirmed[0], '((("激光雷达" OR "LiDAR") AND "IMU") AND (G01S OR G01C))');
+  view().dialog.onOpenChange(true);
+  view().button("确认").onClick();
+  assert.equal(view().confirmed[1], featurePlanFormula(single));
+});
+
+test("不拆分包含 NOT 的手动检索式", context => {
+  const single = { ...plan, routes: [{ ...plan.routes[0], keywords: ["锂电池", "散热", "铅酸"],
+    formula: '("锂电池" OR "散热") AND NOT "铅酸"' }] };
+  const view = picker(context, { plan: single });
+  assert.equal(view().boxes.length, 1);
+  view().button("确认").onClick();
+  assert.equal(view().confirmed[0], featurePlanFormula(single));
+});

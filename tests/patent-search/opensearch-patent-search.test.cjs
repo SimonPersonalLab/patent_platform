@@ -224,8 +224,8 @@ test("逐特征检索合并匹配条件，保留完整总数并使用相关性�
     })), 10081);
   };
   const plan = { routes: [
-    { keywords: ["喷枪"], ipcCodes: [] },
-    { keywords: ["机械手"], ipcCodes: ["B25J"], searchMode: "keywords_ipc" },
+    { id: "feature-F1", keywords: ["喷枪"], ipcCodes: [] },
+    { id: "feature-F2", keywords: ["机械手"], ipcCodes: ["B25J"], searchMode: "keywords_ipc" },
   ] };
   const first = await searchKeywordFeaturePage(plan, undefined, { config: config(), request });
   const next = await searchKeywordFeaturePage(plan, first.nextCursor, { config: config(), request });
@@ -238,8 +238,112 @@ test("逐特征检索合并匹配条件，保留完整总数并使用相关性�
   const combined = requests[0].query.bool.should[0].bool.must[0].bool;
   assert.equal(combined.minimum_should_match, 1);
   assert.equal(combined.should.length, 2);
+  assert.deepEqual(combined.should.map(item => item.bool._name), ["feature-route:0", "feature-route:1"]);
+  assert.ok(!("retrievalRouteIds" in first.items[0]), "引擎未返回命中路线时不猜测来源");
   assert.match(JSON.stringify(combined.should[1]), /B25J/);
   assert.doesNotMatch(JSON.stringify(combined.should[0]), /B25J/);
+});
+
+test("筛选逐特征检索路线在后端取并集、排序和全量翻页，只返回本次实际命中的原始 ID", async () => {
+  const { searchKeywordFeaturePage } = require("../../src/modules/report/server/keyword-feature-retriever.ts");
+  const plan = { routes: [
+    { id: "feature-F1", keywords: ["未选关键词"], ipcCodes: [] },
+    { id: "lexical", keywords: ["暂存关键词"], ipcCodes: ["B25J"], searchMode: "ipc" },
+    { id: "route:温度", keywords: ["未采用原词"], ipcCodes: [], formulaMode: "manual",
+      formula: '("传感器" OR "测温") AND NOT "机械手"' },
+  ] };
+  const calls = [];
+  const request = async (_path, body) => {
+    calls.push(body);
+    const start = body.search_after ? Number(body.search_after[1]) + 1 : 0;
+    return response(Array.from({ length: body.size }, (_, i) => ({
+      ...hit(String(start + i)),
+      sort: [20000 - start - i, String(start + i)],
+      matched_queries: i === 0 ? ["feature-route:2", "lexical", "feature-route:1", "feature-route:2"]
+        : i === 1 ? ["feature-route:2"] : ["lexical", "feature-route:0", "formula-group:1", "unknown"],
+    })), 10085);
+  };
+  const deps = { config: config(), request, routeIds: ["route:温度", "lexical", "lexical"] };
+  for (const routeIds of [[], ["unknown"], ["lexical", "unknown"]]) {
+    await assert.rejects(searchKeywordFeaturePage(plan, undefined, { ...deps, routeIds }), /有效的检索路线/);
+  }
+  assert.equal(calls.length, 0);
+  const first = await searchKeywordFeaturePage(plan, undefined, deps);
+  const next = await searchKeywordFeaturePage(plan, first.nextCursor, deps);
+  assert.equal(calls.length, 2);
+  assert.equal(first.total, 10085);
+  assert.equal(first.items.length, 20);
+  assert.equal(next.items[0].id, "20");
+  assert.deepEqual(calls[1].search_after, [19981, "19"]);
+  assert.deepEqual(calls[0].sort, [{ _score: "desc" }, { patent_id: "asc" }]);
+  assert.equal(calls[0].track_total_hits, true);
+  for (const body of calls) {
+    const union = body.query.bool.should[0].bool.must[0].bool;
+    assert.equal(union.minimum_should_match, 1);
+    assert.deepEqual(union.should.map(item => item.bool._name), ["feature-route:1", "feature-route:2"]);
+    assert.deepEqual(union.should[0].bool.must, [{ prefix: { ipc_codes: "B25J" } }]);
+    assert.match(JSON.stringify(union.should[1]), /传感器.*测温.*must_not.*机械手/);
+    assert.doesNotMatch(JSON.stringify(union), /未选关键词|暂存关键词|未采用原词/);
+  }
+  for (const page of [first, next]) {
+    assert.deepEqual(page.items[0].retrievalRouteIds, ["lexical", "route:温度"]);
+    assert.deepEqual(page.items[1].retrievalRouteIds, ["route:温度"]);
+    assert.ok(!("retrievalRouteIds" in page.items[2]));
+  }
+});
+
+test("手动组合式仅标注独立外层并集，保留原有字段、范围、布尔树和打分次数", async () => {
+  const formula = '(("液冷" OR "水冷") AND NOT "风冷") OR (IPC=H01M AND TI=电池) OR (CPC=H01M OR AB=散热)';
+  for (const browseAll of [false, true]) {
+    const params = { formula, browseAll, traceFormulaGroups: true, sortBy: "relevance",
+      searchScope: browseAll ? "all" : "title_abstract", applicant: "测试公司" };
+    let body;
+    const result = await searchOpenSearchPatents(params, config(), {
+      request: async (_, search) => {
+        body = search;
+        return response([
+          { ...hit("a"), matched_queries: ["formula-group:2", "lexical", "formula-group:0", "formula-group:2"] },
+          { ...hit("b"), matched_queries: ["formula-group:1"] },
+          { ...hit("c"), matched_queries: ["formula-group:3", "feature-route:0", "lexical"] },
+          hit("d"),
+        ]);
+      },
+    });
+    const names = [];
+    function original(node) {
+      if (node.bool._name) {
+        names.push(node.bool._name);
+        assert.equal(node.bool.must.length, 1);
+        return node.bool.must[0];
+      }
+      return { bool: { ...node.bool, should: node.bool.should.map(original) } };
+    }
+    const traced = browseAll ? body.query.bool.should[0].bool.must[0] : body.query.bool.must[0];
+    assert.deepEqual(original(traced), lexicalQuery(params));
+    assert.deepEqual(body.query.bool.filter, filtersFor(params));
+    assert.deepEqual(names, ["formula-group:0", "formula-group:1", "formula-group:2"]);
+    assert.equal(JSON.stringify(body.query).match(/"_name"/g).length, browseAll ? 4 : 3);
+    assert.deepEqual(result.items.map(item => item.retrievalRouteIds), [
+      ["formula-group:0", "formula-group:2"], ["formula-group:1"], undefined, undefined,
+    ]);
+  }
+});
+
+test("未启用手动式归因、组间为 AND 或只有同义词组时使用原查询，不接收未知来源", async () => {
+  for (const params of [
+    { formula: "(液冷) OR (水冷)" },
+    { formula: "(液冷) AND (H01M)", traceFormulaGroups: true },
+    { formula: "(液冷 OR 水冷)", traceFormulaGroups: true },
+    { formula: "(液冷 OR 水冷) AND NOT 风冷", traceFormulaGroups: true },
+  ]) {
+    const result = await searchOpenSearchPatents(params, config(), {
+      request: async (_, body) => {
+        assert.deepEqual(body.query.bool.must, [lexicalQuery(params)]);
+        return response([{ ...hit("a"), matched_queries: ["formula-group:0", "lexical"] }]);
+      },
+    });
+    assert.ok(!("retrievalRouteIds" in result.items[0]));
+  }
 });
 
 test("完整分页拒绝损坏的游标", async () => {

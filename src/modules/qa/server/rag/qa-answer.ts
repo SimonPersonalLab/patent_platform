@@ -1,5 +1,6 @@
 import type { Processor } from "@mastra/core/processors";
 import type { RagResult } from "../../contracts/rag";
+import { formatPublicationNumber } from "@/modules/patents/domain/patent-number";
 import { getQaPatentReadMode } from "./qa-read-policy";
 import { extractQaFollowUps } from "./follow-up-questions";
 export { extractQaFollowUps, selectQaFollowUps } from "./follow-up-questions";
@@ -72,12 +73,10 @@ export function sanitizeQaAnswer(
       return true;
     })
     .join("\n")
-    .replace(
-      uuid,
-      (id) =>
-        patents.find((p) => p.id.toLowerCase() === id.toLowerCase())
-          ?.docNumber || "",
-    )
+    .replace(uuid, (id) => {
+      const patent = patents.find((p) => p.id.toLowerCase() === id.toLowerCase());
+      return patent ? formatPublicationNumber(patent) : "";
+    })
     .replace(/\s*\[段\d+，字符\d+–\d+\][:：]?/g, "：")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
@@ -209,7 +208,7 @@ export function createQaTaskProcessor(
         patents: (rag?.patents || []).slice(0, 10).map((item) => ({
           number: item.number,
           id: item.id,
-          docNumber: item.docNumber,
+          docNumber: formatPublicationNumber(item),
           title: item.title,
           abstract: fitTokenBudget(item.abstract, 600),
           material:
@@ -280,7 +279,7 @@ export function buildEvidenceAnswer(
     .slice(0, 3)
     .map(
       (item) =>
-        `### ${item.docNumber} · ${item.title}\n\n${item.abstract ? `摘要：\n\n${quote(item.abstract.slice(0, 1800))}\n\n` : ""}${item.material ? `权利要求/说明书片段：\n\n${quote(item.material.slice(0, 2600))}\n\n` : "当前未取得正文，只能提供摘要依据。\n\n"}[专利${item.number}]`,
+        `### ${formatPublicationNumber(item)} · ${item.title}\n\n${item.abstract ? `摘要：\n\n${quote(item.abstract.slice(0, 1800))}\n\n` : ""}${item.material ? `权利要求/说明书片段：\n\n${quote(item.material.slice(0, 2600))}\n\n` : "当前未取得正文，只能提供摘要依据。\n\n"}[专利${item.number}]`,
     )
     .join("\n\n")}\n\n以上为资料摘录，不能当作已完成的全文技术分析。`;
 }

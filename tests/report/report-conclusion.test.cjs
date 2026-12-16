@@ -233,6 +233,47 @@ test("DOCX 导出保留分析段落和综上结尾的换行", async () => {
   const text = `${opening}\n\n主要改进点及创造性评述：\n\n对比文件1公开了基础结构。\n\n对比文件2尚待补充材料。\n\n${buildConclusionClosing(opening)}`;
   const zip = new AdmZip(await generateReportDocumentFromTemplate(buildReportData(state, text)));
   const xml = zip.readAsText("word/document.xml");
-  assert.match(xml, /对比文件1公开了基础结构。<\/w:t><w:br\/><w:t xml:space="preserve"><\/w:t><w:br\/><w:t xml:space="preserve">对比文件2/);
+  const paragraphs = xml.match(/<w:p\b[^>]*>[\s\S]*?<\/w:p>/g).map(p => p.replace(/<[^>]*>/g, ""));
+  const label = paragraphs.indexOf("结论：");
+  assert.notEqual(label, -1);
+  assert.deepEqual(paragraphs.slice(label + 1, label + 6), text.split("\n\n"));
   assert.match(xml, /综上，该方案具有一定创新性，建议申请发明专利。/);
+});
+
+test("Word 和最终预览的对比与结论正文缩进两字、两端对齐、段间半行，标题编号及短字段不缩进", async () => {
+  const { buildReportData } = require("../../src/modules/report/domain/report-data.ts");
+  const { generateReportDocumentFromTemplate } = require("../../src/modules/report/server/services/template-export/service.ts");
+  const { ReportPreview } = require("../../src/modules/report/components/report-preview.tsx");
+  const { renderToStaticMarkup } = require("react-dom/server");
+  const { createElement } = require("react");
+  const { DOMParser } = require("@xmldom/xmldom");
+  const AdmZip = require("adm-zip");
+  const state = fixture();
+  state.generatedFormula = "TIAB=(转子 AND 隔磁桥)";
+  const data = buildReportData(state, "依据现有资料。\r\n\r\n主要改进点及创造性评述：\n（1）厚度比例\n1.5 mm < d < 2 mm。");
+  const xml = new AdmZip(await generateReportDocumentFromTemplate(data)).readAsText("word/document.xml");
+  const errors = [];
+  const doc = new DOMParser({ errorHandler: (_, error) => errors.push(error) }).parseFromString(xml, "text/xml");
+  assert.deepEqual(errors, []);
+  assert.doesNotMatch(xml, /CN123456783A|文献3/);
+  const paragraphs = Array.from(doc.getElementsByTagName("w:p"));
+  const property = (text, tag, name) => {
+    const p = paragraphs.find(p => p.textContent === text);
+    assert.ok(p, text);
+    return p.getElementsByTagName(tag)[0]?.getAttribute(name);
+  };
+  for (const text of ["相同点：均设隔磁桥", "不同点：未见厚度比例记载", "依据现有资料。", "1.5 mm < d < 2 mm。"]) {
+    assert.equal(property(text, "w:spacing", "w:afterLines"), "50");
+    assert.equal(property(text, "w:ind", "w:firstLineChars"), "200");
+    assert.equal(property(text, "w:jc", "w:val"), "both");
+  }
+  for (const text of ["结论：", "主要改进点及创造性评述：", "（1）厚度比例", "CN123456781A", "/文献1", "A", state.generatedFormula]) {
+    assert.notEqual(property(text, "w:ind", "w:firstLineChars"), "200");
+  }
+  const preview = renderToStaticMarkup(createElement(ReportPreview, { data }));
+  assert.match(preview, /space-y-\[0\.5lh\]/);
+  assert.match(preview, /class="indent-\[2em\] text-justify">相同点：均设隔磁桥/);
+  assert.match(preview, /class="indent-\[2em\] text-justify">依据现有资料。/);
+  assert.match(preview, /class="text-left">（1）厚度比例/);
+  assert.doesNotMatch(preview, /CN123456783A|文献3/);
 });

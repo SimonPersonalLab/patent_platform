@@ -2,6 +2,7 @@ require("../helpers/register.cjs");
 const {test} = require("node:test");
 const assert = require("node:assert/strict");
 const AdmZip = require("adm-zip");
+const { DOMParser } = require("@xmldom/xmldom");
 const {initialState} = require("../../src/modules/disclosure/contracts.ts");
 const {exportDisclosure} = require("../../src/modules/disclosure/server/export.ts");
 const {exportLines, exportParagraph} = require("../../src/modules/disclosure/server/word-layout.ts");
@@ -45,4 +46,41 @@ test("真实模板导出标题与列表分段，无Markdown标记或异常控制
   assert.match(xml, /2\. 功率密度提高15%。/);
   assert.match(xml, /四、有益效果/);
   assert.equal(state.sections.beneficialEffects.startsWith("**"), true);
+});
+
+test("交底书关键术语逐项加粗，释义另起缩进段落，保留长文本及未填释义的术语", async () => {
+  const state = initialState();
+  const term = 'T<&>__x__"校验"';
+  const meaning = "当 T < 0.5 且 V > 0 时，保持原始采样结果。";
+  const long = "测量值随环境温度变化。".repeat(200);
+  state.keywords = [
+    { term, definition: meaning + "\r\n" + long },
+    { term: "NTC", definition: "  " },
+    { term: "空\u0000气\ufffe流量", definition: "A & B\u000bC" },
+    { term: "\u0001\uffff", definition: "忽略无术语释义" },
+  ];
+  const zip = new AdmZip(await exportDisclosure(state, [], 1));
+  const xml = zip.readAsText("word/document.xml");
+  assert.doesNotMatch(xml, /[\u0000\u0001\u000b\ufffe\uffff]|忽略无术语释义/);
+  const errors = [];
+  const document = new DOMParser({ errorHandler: (_, error) => errors.push(error) }).parseFromString(xml, "text/xml");
+  assert.deepEqual(errors, []);
+  const body = document.getElementsByTagName("w:body")[0];
+  const text = node => Array.from(node.getElementsByTagName("w:t"), run => run.textContent).join("");
+  const blocks = Array.from(body.childNodes).filter(node => node.nodeName === "w:p" && text(node));
+  const paragraphs = blocks.slice(blocks.findIndex(node => text(node) === "关键术语释义"));
+  assert.deepEqual(paragraphs.map(text), [
+    "关键术语释义", term, meaning, long, "NTC", "空气流量", "A & B", "C",
+  ]);
+  const prop = (index, tag, attribute = "w:val") =>
+    paragraphs[index].getElementsByTagName(tag)[0].getAttribute(attribute);
+  assert.equal(prop(0, "w:keepNext"), "1");
+  assert.equal(prop(1, "w:keepNext"), "1");
+  assert.equal(prop(3, "w:keepLines"), "0");
+  assert.equal(prop(4, "w:keepNext"), "0");
+  for (const [index, paragraph] of paragraphs.entries()) {
+    const bold = [0, 1, 4, 5].includes(index);
+    assert.equal(paragraph.getElementsByTagName("w:b").length, bold ? 1 : 0);
+    assert.equal(prop(index, "w:ind", "w:left"), bold ? "0" : "480");
+  }
 });

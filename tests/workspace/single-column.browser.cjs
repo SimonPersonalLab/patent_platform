@@ -6,7 +6,7 @@ const { chromium } = require("playwright");
 test("单栏检索工作区与问答历史", async t => {
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  const page = await browser.newPage({ baseURL: "http://127.0.0.1:3000", reducedMotion: "reduce" });
+  const page = await browser.newPage({ baseURL: process.env.REPORT_TEST_BASE_URL || "http://localhost:3000", reducedMotion: "reduce" });
   page.setDefaultTimeout(10000);
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -19,6 +19,8 @@ test("单栏检索工作区与问答历史", async t => {
     { id: "a", role: "assistant", content: "可以检索**进出口温差**和**泵速调节**。" },
   ] } }));
   const button = name => page.getByRole("button", { name, exact: true });
+  // 校验提示通过 ToastSlot 渲染在全局通知区。
+  const validationError = text => page.locator('[data-slot="alert"][role="alert"]').filter({ hasText: text });
   const filters = page.getByRole("button", { name: /^高级筛选/ });
   await page.goto("/report");
   await t.test("侧栏搜索位于折叠按钮左侧，跨目录匹配，Escape 恢复", async () => {
@@ -55,7 +57,7 @@ test("单栏检索工作区与问答历史", async t => {
     await dialog.getByLabel("公开号", { exact: true }).fill("CN107834116B");
     await dialog.getByLabel("申请日（起始）").fill("2025-01-01");
     await dialog.getByLabel("申请日（结束）").fill("2024-12-31");
-    await dialog.getByRole("alert").waitFor();
+    await validationError("申请日起始日期不能晚于结束日期").waitFor();
     assert.ok(await button("应用筛选").isDisabled());
     await dialog.getByLabel("申请日（结束）").fill("2025-12-31");
     await dialog.getByLabel("公开日期（起始）").fill("2025-01-01");
@@ -74,6 +76,20 @@ test("单栏检索工作区与问答历史", async t => {
   });
 
   await t.test("各特征展开，原文来自交底书，添加与检索方式相互独立", async () => {
+    const ipcQueries = [];
+    const delayed = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    await page.route("**/api/report/ipc-recommendations", route => {
+      const body = route.request().postDataJSON();
+      ipcQueries.push(body);
+      const word = body.keywords[0];
+      if (word === "待取消") {
+        started.resolve();
+        return delayed.promise.then(() => route.fulfill({ json: { items: [{ code: "B01D" }] } }));
+      }
+      const codes = word === "测温" ? ["G01K", "G01D"] : ["H02K", "G01D"];
+      return route.fulfill({ json: { items: codes.map(code => ({ code, description: code })), unverified: false } });
+    });
     await page.setViewportSize({width: 1440, height: 920});
     const raw = "原文材料：根据进出口温度差调整水泵转速并控制冷却支路流量。";
     const features = ["温差调速", "流量控制"].map((text, i) => ({ id: "F" + i, text, synonyms: [] }));
@@ -116,7 +132,11 @@ test("单栏检索工作区与问答历史", async t => {
     assert.ok(await feature.evaluate(el => el.open));
     await add.click();
     await page.getByPlaceholder("输入关键词，多个词用逗号分隔").fill("转速");
+    assert.equal(await page.getByRole("group", { name: "文本编辑工具" }).count(), 0);
     await button("确认添加").click();
+    const recommended = feature.getByRole("button", { name: "添加推荐分类号 H02K" });
+    await recommended.waitFor();
+    assert.deepEqual(ipcQueries, [{ keywords: ["转速"], featureText: "温差调速" }]);
     await modes.first().selectOption("keywords_ipc");
     const expressions = page.locator('textarea[aria-label$=" 检索式"]');
     assert.match(await expressions.first().inputValue(), /转速.*H01M/);
@@ -135,26 +155,51 @@ test("单栏检索工作区与问答历史", async t => {
       ] } });
     });
     await button("温差调速").first().click();
-    const candidate = button("差温调速");
+    const candidate = feature.getByLabel("关键词拓展", { exact: true }).getByRole("button", { name: "差温调速" });
     assert.equal(await candidate.getAttribute("aria-pressed"), "false");
     await candidate.click();
     assert.equal(await candidate.getAttribute("aria-pressed"), "true");
     assert.match(await expressions.first().inputValue(), /"温差调速" OR "差温调速"/);
-    await button("温差调速 OR 差温调速").click();
-    await button("温差调速 OR 差温调速").click();
+    const expandedGroup = feature.getByRole("group", { name: "温差调速 OR 差温调速", exact: true });
+    await expandedGroup.getByText("OR", { exact: true }).waitFor();
+    const background = el => getComputedStyle(el).backgroundColor;
+    const tagColor = await expandedGroup.evaluate(background);
+    assert.notEqual(tagColor, "rgba(0, 0, 0, 0)", "OR 和两侧的词共用有底色的标签");
+    assert.equal(tagColor, await feature.getByRole("group", { name: "转速", exact: true }).evaluate(background));
+    assert.equal(await expandedGroup.locator("svg.lucide-chevron-down").count(), 0);
+    const ipcRows = feature.getByRole("region", { name: "根据新增关键词推荐 IPC" });
+    const expandedRow = ipcRows.getByRole("group", { name: "差温调速 推荐 IPC" });
+    await expandedRow.getByRole("button", { name: "添加推荐分类号 H02K" }).waitFor();
+    const explanation = feature.locator("p").filter({ hasText: "语义扩展" });
+    assert.match(await explanation.innerText(), /同义词.*推荐.*IPC.*添加.*再次点击取消/);
+    assert.doesNotMatch(await ipcRows.innerText(), /再次点击取消|推荐 IPC/);
+    const rows = await ipcRows.getByRole("group").evaluateAll(elements => elements.map(el => ({
+      top: el.getBoundingClientRect().top, bottom: el.getBoundingClientRect().bottom,
+      borders: [getComputedStyle(el).borderTopWidth, getComputedStyle(el).borderBottomWidth],
+    })));
+    assert.equal(rows.length, 2);
+    assert.ok(rows[1].top > rows[0].bottom, "两组 IPC 之间留白");
+    assert.equal(rows[0].borders[1], "0px");
+    assert.equal(rows[1].borders[0], "0px");
+    await button("温差调速").click();
+    await button("温差调速").click();
     await candidate.click();
     assert.equal(await candidate.getAttribute("aria-pressed"), "false");
+    assert.equal(await expandedRow.count(), 0);
+    assert.equal(await expandedGroup.count(), 0);
     assert.equal(requests, 1);
     assert.equal(await expressions.first().inputValue(), '("温差调速" AND "转速")');
     await button("温差调速").first().click();
     await addIpc.click();
     const code = page.getByRole("textbox", { name: /新 IPC 分类号/ });
     await code.fill("错误分类号");
+    assert.equal(await page.getByRole("group", { name: "文本编辑工具" }).count(), 0);
     await code.press("Enter");
-    await feature.getByRole("alert").getByText("请检查 IPC 分类号格式").waitFor();
+    const inputError = page.getByRole("dialog", { name: /添加 IPC/ }).getByRole("alert");
+    await inputError.filter({ hasText: "请检查 IPC 分类号格式" }).waitFor();
     await code.fill("h01m 10/613");
     await code.press("Enter");
-    await feature.getByRole("alert").getByText("IPC 分类号已存在").waitFor();
+    await inputError.filter({ hasText: "IPC 分类号已存在" }).waitFor();
     await code.fill("b60l 58/26");
     await code.press("Enter");
     assert.equal(await modes.first().inputValue(), "keywords_ipc");
@@ -163,6 +208,99 @@ test("单栏检索工作区与问答历史", async t => {
     await button("B60L58/26 中文含义").hover();
     await page.getByRole("tooltip").getByText(/暂不支持根据已有分类号/).waitFor();
     await page.keyboard.press("Escape");
+    await recommended.click();
+    assert.match(await expressions.first().inputValue(), /H01M10\/613 OR B60L58\/26 OR H02K/);
+    await button("取消推荐分类号 H02K").click();
+    assert.doesNotMatch(await expressions.first().inputValue(), /H02K/);
+    const action = name => feature.getByRole("button", { name, exact: true });
+    const remove = async (...labels) => {
+      await action("移除").click();
+      assert.ok(await action("移除所选").isDisabled());
+      for (const label of labels) await action(label).click();
+      await action(`移除所选（${labels.length}）`).click();
+    };
+    assert.equal(await feature.getByRole("button", { name: /^删除(关键词|IPC)/ }).count(), 0);
+    const beforeRemoval = await expressions.first().inputValue();
+    await action("移除").click();
+    await action("关键词 温差调速").click();
+    await action("IPC 分类号 B60L58/26").click();
+    assert.ok(await action("移除所选（2）").isEnabled());
+    assert.equal(await expressions.first().inputValue(), beforeRemoval);
+    await action("关键词 温差调速").click();
+    assert.equal(await action("关键词 温差调速").getAttribute("aria-pressed"), "false");
+    await action("取消").click();
+    assert.equal(await expressions.first().inputValue(), beforeRemoval);
+    await remove("IPC 分类号 B60L58/26");
+    assert.doesNotMatch(await expressions.first().inputValue(), /B60L/);
+    const reset = feature.getByRole("button", { name: "重置", exact: true });
+    assert.ok((await reset.boundingBox()).x > (await addIpc.boundingBox()).x);
+    await reset.click();
+    assert.equal(await expressions.first().inputValue(), '("温差调速")');
+    assert.equal(await modes.first().inputValue(), "keywords");
+    assert.equal(await recommended.count(), 0);
+
+    const popover = page.getByRole("dialog", { name: /添加关键词/ });
+    await add.click();
+    await popover.getByRole("textbox").fill("待取消");
+    await page.keyboard.press("Escape");
+    await popover.waitFor({ state: "hidden" });
+    await add.click();
+    assert.equal(await popover.getByRole("textbox").inputValue(), "");
+    await popover.getByRole("textbox").fill("转速，测温，转速");
+    await popover.getByRole("button", { name: "确认添加" }).click();
+    const row = word => feature.getByRole("group", { name: word + " 推荐 IPC", exact: true });
+    await row("转速").getByRole("button", { name: "添加推荐分类号 H02K" }).waitFor();
+    await row("测温").getByRole("button", { name: "添加推荐分类号 G01K" }).waitFor();
+    assert.deepEqual(ipcQueries.slice(-2).map(input => input.keywords).sort(), [["测温"], ["转速"]].sort());
+    assert.ok(ipcQueries.every(input => input.keywords.length === 1 && input.keywords[0] !== "温差调速"));
+    const y = locator => locator.boundingBox().then(box => box.y);
+    assert.ok(await y(row("转速")) < await y(row("测温")));
+    await row("转速").getByRole("button", { name: "添加推荐分类号 G01D" }).click();
+    assert.equal(await row("测温").getByRole("button", { name: "取消推荐分类号 G01D" }).getAttribute("aria-pressed"), "true");
+    assert.equal((await expressions.first().inputValue()).match(/G01D/g).length, 1);
+    await row("测温").getByRole("button", { name: "取消推荐分类号 G01D" }).click();
+    assert.doesNotMatch(await expressions.first().inputValue(), /G01D/);
+
+    const count = ipcQueries.length;
+    await remove("关键词 转速");
+    assert.equal(await row("转速").count(), 0);
+    await row("测温").getByRole("button", { name: "添加推荐分类号 G01K" }).click();
+    await add.click();
+    await popover.getByRole("textbox").fill("待取消");
+    await popover.getByRole("textbox").press("Enter");
+    await started.promise;
+    await remove("关键词 待取消");
+    delayed.resolve();
+    assert.equal(await row("待取消").count(), 0);
+    assert.equal(ipcQueries.length, count + 1);
+    await action("移除").click();
+    await action("关键词 测温").press("Space");
+    await page.keyboard.press("Escape");
+    await action("移除").waitFor();
+    assert.match(await expressions.first().inputValue(), /测温/);
+    await remove("IPC 分类号 H01M10/613", "关键词 温差调速");
+    assert.equal(await expressions.first().inputValue(), '("测温") AND (G01K)');
+    assert.equal(requests, 1, "选择要移除的关键词时不应触发语义扩展");
+    await reset.click();
+    assert.equal(await expressions.first().inputValue(), '("温差调速")');
+    assert.equal(await feature.getByRole("button", { name: "H01M10/613 中文含义" }).count(), 1);
+    assert.equal(await feature.getByRole("region", { name: "根据新增关键词推荐 IPC" }).count(), 0);
+    assert.equal(await button("添加推荐分类号 B01D").count(), 0);
+    assert.equal(await expressions.nth(1).inputValue(), '("流量控制")');
+
+    await page.setViewportSize({ width: 320, height: 850 });
+    const longWord = "精密定位".repeat(24);
+    await add.click();
+    await popover.getByRole("textbox").fill(longWord);
+    await popover.getByRole("textbox").press("Enter");
+    await action(longWord).waitFor();
+    assert.ok(await feature.evaluate(el => el.scrollWidth <= el.clientWidth), "窄屏长关键词换行");
+    await action("移除").click();
+    await action("关键词 " + longWord).click();
+    assert.ok(await feature.evaluate(el => el.scrollWidth <= el.clientWidth), "窄屏多选移除保持在卡片内");
+    await action("移除所选（1）").click();
+    assert.equal(await expressions.first().inputValue(), '("温差调速")');
+    await page.setViewportSize({ width: 1440, height: 920 });
   });
 
   await t.test("用户消息靠右，助手正文通栏，保留 Markdown 排版", async () => {

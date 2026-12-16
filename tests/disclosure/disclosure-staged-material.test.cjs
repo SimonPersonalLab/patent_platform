@@ -4,6 +4,8 @@ const assert=require('node:assert/strict');
 const Module=require('node:module');
 const {initialState,commandSchema}=require('../../src/modules/disclosure/contracts.ts');
 const {extractDisclosureSections}=require('../../src/modules/disclosure/domain/material-sections.ts');
+const {saveDisclosureWritingStep}=require('../../src/modules/disclosure/domain/writing-flow.ts');
+const {getUserTechnicalSolution}=require('../../src/modules/disclosure/domain/technical-solution-policy.ts');
 function fixture() {
   let current={state:initialState(),version:0,id:crypto.randomUUID()};
   let organized=0, visual=0;
@@ -51,6 +53,51 @@ test('后台提取期间的用户编辑、所在步骤均保留，同一材料�
   const repeated=await f.service.importPreparedMaterial('owner',f.current().id,command);
   assert.equal(repeated.state.sources.length,count);
   assert.equal(f.counts().organized,1);
+});
+test('按勾选范围覆盖手填内容，未选、缺失和并发编辑的文字均保留',async()=>{
+  const f=fixture(), command=f.command();
+  command.source.text=command.source.text.slice(0,command.source.text.length/2);
+  f.current().state=saveDisclosureWritingStep(f.current().state,{
+    action:'save-step',operationId:crypto.randomUUID(),writingStep:0,
+    sections:{inventionName:'旧名称',applicationType:'实用新型',contactPerson:'原联系人',
+      techBackground:'旧背景',technicalSolution:'手填方案',protectionPoints:'手填保护点'},
+  });
+  f.mutate(state=>{state.sections.contactPerson='导入期间修改的联系人';});
+  const targets=['inventionName','applicationType','techBackground','technicalSolution','protectionPoints'];
+  const {state}=await f.service.importPreparedMaterial('owner',f.current().id,command,false,undefined,targets);
+  assert.equal(state.sections.inventionName,'电池温度控制装置');
+  assert.equal(state.sections.applicationType,'发明');
+  assert.match(state.sections.techBackground,/现有水泵/);
+  assert.match(state.sections.technicalSolution,/温度传感器/);
+  assert.equal(getUserTechnicalSolution(state),state.sections.technicalSolution);
+  assert.equal(state.solutionBlocks[0].content,state.sections.technicalSolution);
+  assert.equal(state.sections.contactPerson,'导入期间修改的联系人');
+  assert.equal(state.sections.technicalField,'');
+  assert.equal(state.sections.protectionPoints,'手填保护点');
+  assert.match(state.messages.at(-1).text,/未提取到.*保护点.*保留原文/);
+});
+test('只提取基本信息时不导入其他章节、引文和附图',async()=>{
+  const f=fixture(), command=f.command();
+  command.source.text='发明名称：测试设备\n联系人：张三\n技术方案：温度传感器采集电池温度，控制器比较温差并输出控制信号，调节水泵转速。';
+  command.images=[{id:crypto.randomUUID(),name:'附图.png',caption:'附图',detection:'pending',reason:''}];
+  const {state}=await f.service.importPreparedMaterial('owner',f.current().id,command,false,undefined,['contactPerson']);
+  assert.deepEqual(state.sections,{...initialState().sections,contactPerson:'张三'});
+  assert.equal(state.images.length,0);
+  assert.equal(state.technicalSolutionQuotes?.length||0,0);
+  assert.equal(state.sources.some(source=>source.label.startsWith('用户材料：')),false);
+});
+test('只提取附图时保留旧图和所有字段',async()=>{
+  const f=fixture(), command=f.command();
+  const image={id:crypto.randomUUID(),name:'已有.png',caption:'主视图',detection:'pending',reason:''};
+  f.current().state.images.push(image);
+  f.current().state.sections.inventionName='初始名称';
+  const sections=structuredClone(f.current().state.sections);
+  command.source.text='';
+  command.images=[{...image,id:crypto.randomUUID(),name:'新增.png',caption:'俯视图'}];
+  const {state}=await f.service.importPreparedMaterial('owner',f.current().id,command,false,undefined,['images']);
+  assert.deepEqual(state.sections,sections);
+  assert.deepEqual(state.images.map(item=>item.caption),['主视图','俯视图']);
+  assert.equal(state.messages.at(-1).text,'新增 1 张附图。');
 });
 test('扫描件初始阶段仅识别前两页，不等待后续所有页面',async()=>{
   const f=fixture();
