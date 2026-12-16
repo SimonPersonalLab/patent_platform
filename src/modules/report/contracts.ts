@@ -18,6 +18,7 @@ import { preliminaryClassificationSchema } from "./contracts/preliminary-classif
 export const reportPatentSchema = z.object({
   id: z.string(),
   docNumber: z.string(),
+  country: z.string().optional(),
   kind: z.string(),
   title: z.string(),
   abstract: z.string(),

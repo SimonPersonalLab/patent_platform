@@ -6,4 +6,5 @@ export interface PatentItem {
   kind?: string;
   publicationDate: string;
   abstract: string;
+  retrievalRouteIds?: string[];
 }

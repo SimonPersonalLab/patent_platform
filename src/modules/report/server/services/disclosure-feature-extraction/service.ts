@@ -142,16 +142,25 @@ export async function extractDisclosureFeatures(disclosure: ParsedDisclosure, ge
   if (generate !== featureSearchJson || reviewer !== featureSearchJson) return extractDisclosureFeaturesUncached(disclosure, generate, reviewer);
   // 保存最终边界及待核对信息，避免复用初始分层后再次修复而产生新版本。
   // 只纳入实际参与提取的输入；用户编辑后的检索计划不经过此处。
+  const plainParagraphs = disclosure.parseMode === "text" && disclosure.sourceBlocks?.every(block =>
+    block.id.startsWith("DISC-") && !block.tableContext && !block.page && (!block.origin || block.origin === "native_text"));
   const input = {
     inventionName: disclosure.inventionName, technicalField: disclosure.technicalField,
     technicalProblem: disclosure.technicalProblem, beneficialEffects: disclosure.beneficialEffects,
     sourceLimitations: disclosure.sourceLimitations, technicalSolution: disclosure.technicalSolution,
-    protectionPoints: disclosure.protectionPoints, sourceBlocks: disclosure.sourceBlocks,
+    protectionPoints: disclosure.protectionPoints,
+    sourceBlocks: plainParagraphs ? disclosure.sourceBlocks?.map(({ id, text }) => ({ id, text })) : disclosure.sourceBlocks,
   };
-  return preparationCheckpoint("features-final", [FEATURE_EXTRACTION_POLICY_VERSION, extractionFingerprint(input)],
+  const result = await preparationCheckpoint("features-final", [FEATURE_EXTRACTION_POLICY_VERSION, extractionFingerprint(input)],
     value => finalExtractionSchema.parse(value), async () => finalExtractionSchema.parse(await extractDisclosureFeaturesUncached(disclosure, generate, reviewer)), {
       firstResultWins: true, reusable: value => value.qualityReviewCompleted,
     });
+  // 共享同文提取结果，定位必须来自本次输入，不能把 Word 段落位置带给粘贴的文字或反过来。
+  if (plainParagraphs && result.targetStructure.sourceBlocks) {
+    const locators = new Map(disclosure.sourceBlocks?.map(block => [block.id, block.locator]));
+    for (const block of result.targetStructure.sourceBlocks) block.locator = locators.get(block.id) ?? block.locator;
+  }
+  return result;
 }
 
 async function extractDisclosureFeaturesUncached(disclosure: ParsedDisclosure, generate: typeof featureSearchJson, reviewer?: typeof featureSearchJson) {

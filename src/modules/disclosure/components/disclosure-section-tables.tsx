@@ -1,5 +1,6 @@
 import type { DisclosureState, DisclosureTable, SectionKey } from "../contracts";
-import { defaultDisclosureTableBorder, layoutDisclosureTable, tablesForSection } from "../domain/disclosure-tables";
+import { Button } from "@/shared/ui/button";
+import { defaultDisclosureTableBorder, isPastedTableSource, layoutDisclosureTable, tablesForSection } from "../domain/disclosure-tables";
 
 type Border = NonNullable<NonNullable<DisclosureTable["borders"]>["top"]>;
 
@@ -63,6 +64,22 @@ function MaterialTable({ table }: { table: DisclosureTable }) {
   );
 }
 
-export function DisclosureSectionTables({ state, section }: { state: DisclosureState; section: SectionKey }) {
-  return tablesForSection(state, section).map(table => <MaterialTable key={table.id} table={table} />);
+export function DisclosureSectionTables({ state, section, disabled, onRemove }: {
+  state: DisclosureState;
+  section: SectionKey;
+  disabled?: boolean;
+  onRemove?: (id: string) => void;
+}) {
+  return tablesForSection(state, section).map(table => (
+    <div key={table.id} className="min-w-0">
+      <MaterialTable table={table} />
+      {onRemove && state.tablePlacements?.some(item =>
+        item.section === section && item.tableId === table.id && isPastedTableSource(item.sourceId)
+      ) && (
+        <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={() => onRemove(table.id)}>
+          移除表格
+        </Button>
+      )}
+    </div>
+  ));
 }

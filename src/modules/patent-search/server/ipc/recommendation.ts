@@ -4,15 +4,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { IpcDiagnosticError, ipcFailureCode, type IpcDiagnosticCode } from "./diagnostics";
 
-function terms(text: string) {
-  text = text.replace(/(?:散热|降温)/g, "冷却").replace(/蓄电池/g, "电池");
-  const tokens = new Set(text.toLowerCase().match(/[a-z][a-z0-9-]+/g) || []);
-  for (const run of text.match(/\p{Script=Han}+/gu) || [])
-    for (let index = 0; index + 1 < run.length; index++) tokens.add(run.slice(index, index + 2));
-  return tokens;
-}
+import { prepareIpcRanking, rankIpc, terms, specific, type IpcEvidence } from "@/modules/patent-search/server/ipc/rank";
 
-async function embed(texts: string[], signal?: AbortSignal) {
+export async function embed(texts: string[], signal?: AbortSignal) {
   const env = process.env;
   const model = env.PATENT_EMBEDDING_MODEL || env.OPENAI_EMBEDDING_MODEL;
   const base = env.PATENT_EMBEDDING_BASE_URL || env.OPENAI_EMBEDDING_BASE_URL;
@@ -58,7 +52,14 @@ function unitVector(value: unknown) {
 
 type Catalog = Awaited<ReturnType<typeof readIpcCatalog>>;
 type VectorEntry = { text: string; vector: Float32Array };
-let index: { key: string; catalog: Catalog; vectors: Map<string, VectorEntry>; building: Promise<void>; retryAt: number; failure?: IpcDiagnosticCode } | undefined;
+type VectorIndex = {
+  key: string; catalog: Catalog; vectors: Map<string, VectorEntry>;
+  building: Promise<void>; retryAt: number; failure?: IpcDiagnosticCode;
+};
+type Runtime = { index?: VectorIndex; warming?: Promise<void>; warmError?: IpcDiagnosticCode };
+const shared = globalThis as typeof globalThis & { patentIpcRuntime?: Runtime };
+const runtime = shared.patentIpcRuntime ??= {};
+const redisBatchSize = 100;
 const batchSize = 20;
 
 function vectorField(entry: Catalog[number], modelKey: string) {
@@ -70,9 +71,12 @@ type BuildOptions = { concurrency?: number; onProgress?: (ready: number, total: 
 async function loadVectors(catalog: Catalog, modelKey: string, vectors: Map<string, VectorEntry>, stagingKey?: string, options: BuildOptions = {}) {
   const store = ipcVectorStore();
   if (stagingKey && !store) throw new Error("请配置 IPC_REDIS_VECTOR_KEY");
+  // 在线配置了向量库时只读 Redis，避免一次冷启动触发数万次付费向量计算。
+  const cacheOnly = !!store && !stagingKey;
+  const readSize = cacheOnly ? redisBatchSize : batchSize;
   const pending = catalog.filter(entry => !vectors.has(entry.code));
   async function loadBatch(offset: number) {
-    const batch = pending.slice(offset, offset + batchSize);
+    const batch = pending.slice(offset, offset + readSize);
     const fields = batch.map(entry => vectorField(entry, modelKey));
     const staged: string[] = [];
     if (store) {
@@ -87,6 +91,7 @@ async function loadVectors(catalog: Catalog, modelKey: string, vectors: Map<stri
         } catch { /* 损坏的缓存项按缺失处理。 */ }
       }
     }
+    if (cacheOnly) return;
     const missing = batch.filter(entry => !vectors.has(entry.code));
     if (missing.length) {
       let result: Awaited<ReturnType<typeof embed>>;
@@ -114,12 +119,12 @@ async function loadVectors(catalog: Catalog, modelKey: string, vectors: Map<stri
   }
   let nextOffset = 0;
   let failed = false;
-  const workers = Math.min(16, Math.max(1, Math.floor(options.concurrency || 1)));
+  const workers = Math.min(16, Math.max(1, Math.floor(options.concurrency || (cacheOnly ? 3 : 1))));
   const results = await Promise.allSettled(Array.from({ length: workers }, async () => {
     try {
       while (!failed && nextOffset < pending.length) {
         const offset = nextOffset;
-        nextOffset += batchSize;
+        nextOffset += readSize;
         await loadBatch(offset);
       }
     } catch (error) {
@@ -146,8 +151,8 @@ export async function checkIpcVectors() {
   if (!store) throw new Error("请配置 IPC_REDIS_VECTOR_KEY");
   const catalog = await readIpcCatalog();
   let ready = 0;
-  for (let offset = 0; offset < catalog.length; offset += batchSize) {
-    const fields = catalog.slice(offset, offset + batchSize).map(entry => vectorField(entry, key));
+  for (let offset = 0; offset < catalog.length; offset += redisBatchSize) {
+    const fields = catalog.slice(offset, offset + redisBatchSize).map(entry => vectorField(entry, key));
     for (const value of await store.redis.hmget(store.key, ...fields)) {
       try {
         if (value && unitVector(JSON.parse(value))) ready++;
@@ -179,88 +184,123 @@ export async function prebuildIpcVectors(options: BuildOptions = {}) {
 }
 
 function startIndex(catalog: Catalog) {
-  const key = embeddingKey();
-  if (!key) return undefined;
+  const modelKey = embeddingKey();
+  if (!modelKey) return undefined;
+  const key = JSON.stringify([modelKey, process.env.REDIS_URL, process.env.IPC_REDIS_VECTOR_KEY, process.env.IPC_DICTIONARY_VERSION]);
+  const { index } = runtime;
   if (index?.key === key && index.catalog === catalog && Date.now() < index.retryAt) return index;
   const vectors = new Map<string, VectorEntry>();
   if (index?.key === key) for (const entry of catalog) {
     const cached = index.vectors.get(entry.code);
     if (cached?.text === entry.text) vectors.set(entry.code, cached);
   }
-  const next: NonNullable<typeof index> = { key, catalog, vectors, building: Promise.resolve(), retryAt: Infinity };
-  index = next;
-  next.building = loadVectors(catalog, key, vectors).catch(error => { next.failure = ipcFailureCode(error, "vector"); next.retryAt = Date.now() + 60_000; });
+  const next: VectorIndex = { key, catalog, vectors, building: Promise.resolve(), retryAt: Infinity };
+  runtime.index = next;
+  next.building = loadVectors(catalog, modelKey, vectors).then(() => {
+    if (vectors.size < catalog.length) throw new IpcDiagnosticError("IPC_VECTOR_INCOMPLETE");
+  }).catch(error => {
+    next.failure = ipcFailureCode(error, process.env.IPC_REDIS_VECTOR_KEY ? "redis" : "vector");
+    next.retryAt = Date.now() + 60_000;
+  });
   return next;
 }
 
-function cosine(left?: Float32Array, right?: Float32Array) {
-  if (!left || !right || left.length !== right.length) return 0;
-  let score = 0;
-  for (let i = 0; i < left.length; i++) score += left[i] * right[i];
-  return score;
+export function ipcLoadStatus() {
+  const index = runtime.index;
+  const total = index?.catalog.length ?? 0;
+  const ready = index?.vectors.size ?? 0;
+  const failure = index?.failure || runtime.warmError;
+  const state = failure ? "failed" : total && ready === total ? "ready"
+    : runtime.warming || index ? "loading" : "idle";
+  return { state, ready, total, failure };
 }
 
-type RecommendOptions = { signal?: AbortSignal; onDiagnostic?: (code: IpcDiagnosticCode) => void };
-async function recommendDictionaryIpc(topic: string, maxCount: number, options: RecommendOptions, onCatalog: (catalog: Catalog) => void) {
+export function warmIpcIndex() {
+  if (runtime.warming) return runtime.warming;
+  if (!process.env.REDIS_URL || !process.env.IPC_REDIS_VECTOR_KEY?.trim() || !embeddingKey()) return;
+  runtime.warmError = undefined;
+  runtime.warming = readIpcCatalog().then(async catalog => {
+    await Promise.all([startIndex(catalog)?.building, prepareIpcRanking(catalog)]);
+  })
+    .catch(error => { runtime.warmError = ipcFailureCode(error, "redis"); })
+    .finally(() => { runtime.warming = undefined; });
+  return runtime.warming;
+}
+
+type RecommendOptions = {
+  signal?: AbortSignal;
+  /** 明确提供时，以这些词作为本次主题，topic 中的其他文字仅供消歧。 */
+  keywords?: readonly string[];
+  onEvidence?: (items: IpcEvidence[]) => void;
+  objectMethod?: string;
+  /** 仅承诺字典和模型推荐的工具可以关闭专利库统计。 */
+  useCorpus?: boolean;
+  onDiagnostic?: (code: IpcDiagnosticCode) => void;
+};
+type RecommendationQuery = { focus: string; feature: string; tokens: Set<string>; background?: Set<string> };
+
+async function recommendDictionaryIpc(
+  { focus, feature, tokens, background }: RecommendationQuery,
+  maxCount: number,
+  options: RecommendOptions,
+  onCatalog: (catalog: Catalog) => void,
+) {
   const caller = operationSignal();
   const signal = options.signal && caller ? AbortSignal.any([options.signal, caller]) : options.signal || caller;
   signal?.throwIfAborted();
-  const query = topic.trim().slice(0, 2000);
-  const tokens = terms(query);
-  if (!tokens.size || maxCount <= 0) { options.onDiagnostic?.("IPC_NO_QUERY_TERMS"); return []; }
   const catalog = await readIpcCatalog();
   onCatalog(catalog);
+  runtime.warmError = undefined;
   signal?.throwIfAborted();
   const corpus = startIndex(catalog);
   if (!corpus) options.onDiagnostic?.("IPC_VECTOR_NOT_CONFIGURED");
-  let queryVector: Float32Array | undefined;
+  const words = options.keywords?.length ? [...options.keywords] : [focus];
+  const neighbors = options.useCorpus !== false && process.env.OPENSEARCH_URL
+    ? import("@/modules/patent-search/server/search/recommendation-corpus")
+      .then(({ similarPatents }) => similarPatents(words, feature, signal))
+      .catch(() => undefined)
+    : undefined;
+  const combination = options.objectMethod?.trim() || (words.length > 1 ? words.slice(0, 2).join(" ") : "");
+  const inputs = [...new Set([focus, feature, combination].filter(Boolean))];
+  const vectors = new Map<string, Float32Array>();
   if (corpus) try {
-    queryVector = unitVector((await embed([query], signal))?.[0]);
+    const result = await embed(inputs, signal);
+    result?.forEach((value, index) => {
+      const vector = unitVector(value);
+      if (vector) vectors.set(inputs[index], vector);
+    });
   } catch (error) { signal?.throwIfAborted(); options.onDiagnostic?.(ipcFailureCode(error, "vector")); }
   signal?.throwIfAborted();
   if (corpus?.failure) options.onDiagnostic?.(corpus.failure);
   else if (corpus && corpus.vectors.size < catalog.length) options.onDiagnostic?.("IPC_VECTOR_BUILDING");
-  if (queryVector && corpus && [...corpus.vectors.values()].some(entry => entry.vector.length !== queryVector.length)) options.onDiagnostic?.("IPC_VECTOR_FORMAT");
-  const qualifiedTitleHits = new Set<string>();
-  const matches = catalog.flatMap(entry => {
-    const title = terms(entry.description);
-    const context = terms(entry.searchText);
-    const ancestors = terms(entry.ancestors ?? "");
-    const titleHits: string[] = [];
-    let hierarchyHit = false;
-    let lexical = 0;
-    for (const token of tokens) {
-      if (title.has(token)) {
-        titleHits.push(token);
-        lexical += 1;
-      } else {
-        if (ancestors.has(token)) hierarchyHit = true;
-        if (context.has(token)) lexical += 0.35;
-      }
-    }
-    const semantic = cosine(queryVector, corpus?.vectors.get(entry.code)?.vector);
-    // 词面与向量独立纳入候选，词面全无命中也可由向量召回。
-    if (!lexical && semantic < 0.55) return [];
-    if (hierarchyHit) for (const token of titleHits) qualifiedTitleHits.add(token);
-    return [{ entry, hierarchyHit, titleHits, score: lexical / tokens.size + Math.max(0, semantic) }];
+  const nearby = await neighbors;
+  signal?.throwIfAborted();
+  const ranked = rankIpc(catalog, {
+    tokens, background, words, contextText: background ? feature : undefined, core: vectors.get(focus), feature: vectors.get(feature),
+    combination: vectors.get(combination), vectors: corpus?.vectors, nearby,
   });
-  // 同名条目有层级佐证时，排除仅命中相同标题词的其他分支。
-  const candidates = matches.filter(({ hierarchyHit, titleHits }) =>
-    hierarchyHit || !titleHits.length || titleHits.some(token => !qualifiedTitleHits.has(token)),
-  ).sort((a, b) => b.score - a.score || a.entry.code.localeCompare(b.entry.code));
+  if (ranked.incompatible) options.onDiagnostic?.("IPC_VECTOR_FORMAT");
+  const candidates = ranked.items.slice(0, maxCount);
   if (!candidates.length) options.onDiagnostic?.("IPC_NO_MATCH");
-  return candidates.slice(0, Math.min(10, maxCount)).map(({ entry: { code, description } }) => ({ code, description }));
+  options.onEvidence?.(candidates.map(item => item.evidence));
+  return candidates.map(({ entry: { code, description } }) => ({ code, description }));
 }
 
 export async function recommendIPC(topic: string, maxCount = 5, options: RecommendOptions = {}) {
   const caller = operationSignal();
   const signal = caller && options.signal ? AbortSignal.any([caller, options.signal]) : caller || options.signal;
   signal?.throwIfAborted();
-  if (!terms(topic).size || maxCount <= 0) { options.onDiagnostic?.("IPC_NO_QUERY_TERMS"); return []; }
+  const query = topic.normalize("NFKC").trim().slice(0, 2000);
+  // 编号和特征标签不是技术主题，不能仅凭发明名称或领域替缺失的关键词选类。
+  const focus = (options.keywords ? options.keywords.join("、").normalize("NFKC").slice(0, 2000) : query)
+    .replace(/\b[a-hy]\s*\d{2}\s*[a-z](?:\s*\d{1,4}(?:\s*\/\s*\d{2,6})?)?\b/gi, " ").trim();
+  const tokens = terms(focus);
+  if (![...tokens].some(specific) || maxCount <= 0) { options.onDiagnostic?.("IPC_NO_QUERY_TERMS"); return []; }
+  const background = options.keywords && focus !== query ? terms(query) : undefined;
   const count = Math.min(10, Math.floor(maxCount));
   let catalog: Catalog | undefined;
   try {
-    const items = await recommendDictionaryIpc(topic, count, { ...options, signal }, value => { catalog = value; });
+    const items = await recommendDictionaryIpc({ focus, feature: query || focus, tokens, background }, count, { ...options, signal }, value => { catalog = value; });
     if (items.length) return items;
   } catch (error) {
     signal?.throwIfAborted();
@@ -268,7 +308,7 @@ export async function recommendIPC(topic: string, maxCount = 5, options: Recomme
   }
   try {
     const { recommendModelIpc } = await import("./model-recommendation");
-    const items = await recommendModelIpc(topic, count, signal);
+    const items = await recommendModelIpc(focus, count, signal);
     signal?.throwIfAborted();
     // 字典可用时只接收真实存在的编号，中文释义仍来自字典。
     const known = catalog ? new Map(catalog.map(item => [item.code, item])) : undefined;

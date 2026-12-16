@@ -94,6 +94,20 @@ export function changeRelation(formula: string, op: FormulaOperator, value: Form
   return replaceSpan(formula, op, left + value + right);
 }
 
+/** 只标记明确分组后取并集的整条检索式，保留组内同义词、排除词和共同约束。 */
+export function independentFormulaGroups(formula: string): string[] {
+  try {
+    const { rows, joins } = readFormulaGroups(formula);
+    if (rows.length < 2 || !joins.every(join => join.value === "OR")) return [];
+    const groups = rows.map(row => formula.slice(row.start, row.end));
+    groups.forEach(validateWorkbenchFormula);
+    return groups;
+  } catch {
+    // 老式或不完整的表达式仍交由原检索入口校验。
+    return [];
+  }
+}
+
 /** 只改所选层级的连接词，不把同义词组打散，也不取消已有的排除条件。 */
 export function changeRelations(formula: string, operators: FormulaOperator[], value: "AND" | "OR") {
   return operators.reduceRight((text, op) =>

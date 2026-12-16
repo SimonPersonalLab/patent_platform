@@ -30,6 +30,7 @@ import {
 import { extractDisclosureMaterial } from "@/modules/disclosure/server/material-parser";
 import { searchPatents } from "@/modules/patent-search/server/services/patent-search/service";
 import { getPatentComparisonMaterials } from "./repository";
+import { formatPublicationNumber } from "../domain/patent-number";
 import {
   storedText,
   splitExportClaims,
@@ -45,6 +46,7 @@ export type JobPayload = {
 };
 type Prepared = {
   input: PatentParseInput;
+  publicationNumber?: string;
   figures: PatentFigureInput[];
   imageOnly?: boolean;
 };
@@ -111,6 +113,17 @@ async function items(id: string) {
     [id],
   );
 }
+
+function analysisName(entry: ItemRow, prepared = entry.prepared) {
+  if (!entry.payload.number) return entry.name;
+  if (prepared?.publicationNumber) return prepared.publicationNumber;
+  // 旧任务只在已保存的著录信息中记录了文献类型。
+  const kind = prepared?.input.bibliographicData.match(
+    /^公开号：[^；]+；类型：([A-Z]\d?)；/i,
+  )?.[1];
+  return formatPublicationNumber({ docNumber: entry.payload.number, kind });
+}
+
 export async function getAnalysisJob(
   owner: string,
   id: string,
@@ -128,7 +141,7 @@ export async function getAnalysisJob(
     completed: entries.filter((entry) => entry.analysis).length,
     total: entries.length,
     items: entries.map((entry) => ({
-      name: entry.name,
+      name: analysisName(entry),
       stage:
         !entry.analysis && !["queued", "running"].includes(job.status)
           ? "未完成（可继续）"
@@ -136,9 +149,11 @@ export async function getAnalysisJob(
       error: entry.error,
     })),
     data: {
-      analyses: entries.flatMap((entry) =>
-        entry.analysis ? [entry.analysis] : [],
-      ),
+      analyses: entries.flatMap((entry) => {
+        if (!entry.analysis) return [];
+        if (!entry.payload.number) return [entry.analysis];
+        return [{ ...entry.analysis, fileName: analysisName(entry) }];
+      }),
       ...(job.summary ? { summary: job.summary } : {}),
     },
   };
@@ -213,12 +228,14 @@ async function prepare(owner: string, payload: JobPayload): Promise<Prepared> {
           : "数据库未收录该公开号",
       );
     const patent = found.items[0];
+    const publicationNumber = formatPublicationNumber(patent);
     const material = (
       await getPatentComparisonMaterials([patent.id], 10000)
     ).get(patent.id);
     return {
+      publicationNumber,
       input: patentParseRequestSchema.parse({
-        bibliographicData: `公开号：${patent.docNumber}；类型：${patent.kind}；申请人：${patent.applicant}；IPC：${patent.ipcCodes.join("、")}`,
+        bibliographicData: `公开号：${publicationNumber}；类型：${patent.kind}；申请人：${patent.applicant}；IPC：${patent.ipcCodes.join("、")}`,
         title: storedText(patent.title),
         abstract: storedText(patent.abstract),
         claims: splitExportClaims(material?.claims || "").join("\n"),
@@ -329,7 +346,7 @@ export async function runAnalysisJob(owner: string, id: string) {
                 },
               );
               await writeItem(entry.position, "已完成", null, {
-                fileName: entry.name.slice(0, 240),
+                fileName: analysisName(entry, prepared).slice(0, 240),
                 ...parsed,
               });
             } catch (error) {

@@ -105,7 +105,7 @@ function AssistantWorkspaceContent({
   const chatOperation = useRef<{ id: string; controller: AbortController; conversationId: string | null; cancelDone?: Promise<void> } | null>(null);
   const [approval, setApproval] = useState<Approval | null>(null);
   const [searchActivity, setSearchActivity] = useState<
-    "generating" | "searching" | null
+    "generating" | "grouping" | "searching" | null
   >(null);
   const [results, setResults] = useState<Patent[]>([]);
   const [searchSnapshot, setSearchSnapshot] =
@@ -214,14 +214,16 @@ function AssistantWorkspaceContent({
   >({});
   const workspaceRunning =
     isLoading ||
+    searchActivity === "grouping" ||
     disclosureBusy ||
     reportBusy ||
     analysisBusy ||
     formulaBusy;
-  const workspaceBusy = workspaceRunning || Boolean(approval);
+  // 待确认的检索条件已保存在所属会话中，只有执行任务或读取历史时才阻止切换。
+  const workspaceBusy = workspaceRunning || Boolean(loadingConversation);
 
   const switchChatMode = (next: "qa" | "search", fresh = false) => {
-    if (workspaceRunning || loadingConversation) return;
+    if (workspaceBusy) return;
     setConversationLoadError(null);
     setDisclosureOpen(false);
     setReportOpen(false);
@@ -519,7 +521,7 @@ function AssistantWorkspaceContent({
   };
 
   const goHome = async () => {
-    if (workspaceRunning || loadingConversation) {
+    if (workspaceBusy) {
       toast.info("当前任务正在处理，请等待完成或停止后再返回首页");
       return;
     }
@@ -533,7 +535,7 @@ function AssistantWorkspaceContent({
   };
 
   const handleNewChat = async () => {
-    if (startingNewChat.current || workspaceBusy || loadingConversation) return;
+    if (startingNewChat.current || workspaceBusy) return;
     setConversationLoadError(null);
     startingNewChat.current = true;
     try {
@@ -645,7 +647,8 @@ function AssistantWorkspaceContent({
   };
 
   const handleSelectConversation = async (id: string, force = false) => {
-    if (workspaceBusy && !force) return;
+    // 从详情返回时 loadingConversation 已由 URL 初始化，仍需发起首次读取。
+    if (workspaceRunning && !force) return;
     const item = conversations.find((conversation) => conversation.id === id);
     if (item?.type === "report") {
       openReport(id);
@@ -665,7 +668,9 @@ function AssistantWorkspaceContent({
     setLoadingConversation(id);
     setConversationLoadError(null);
     try {
-      const response = await fetch(`/api/agent/conversations/${id}`, force ? { signal: AbortSignal.timeout(5_000) } : undefined);
+      const response = await fetch(`/api/agent/conversations/${id}`, {
+        signal: AbortSignal.timeout(force ? 5_000 : 30_000),
+      });
       if (!response.ok) throw new Error("读取对话失败");
       const data = (await response.json()) as {
         conversation: SidebarConversation;
@@ -781,7 +786,7 @@ function AssistantWorkspaceContent({
   }, [initialWorkspace, requestedConversationId, requestedDisclosureTaskId]);
 
   const openDisclosure = async (id?: string) => {
-    if (workspaceBusy) return;
+    if (workspaceRunning) return;
     if (id) {
       setSelectedDisclosureId(id);
       setSelectedDisclosureTaskId(null);
@@ -795,7 +800,7 @@ function AssistantWorkspaceContent({
     setDisclosureOpen(true);
   };
   const openReport = (id?: string, newTool?: ReportTool) => {
-    if (workspaceBusy) return;
+    if (workspaceRunning) return;
     if (id) {
       setSelectedReportConversationId(id);
       setReportRequestKey((key) => key + 1);
@@ -838,7 +843,7 @@ function AssistantWorkspaceContent({
     setReportSessionKey((key) => key + 1);
   };
   const openInlineTool = (tool: "analysis" | "search_formula", id?: string) => {
-    if (workspaceBusy) return;
+    if (workspaceRunning) return;
     setDisclosureOpen(false);
     setReportOpen(false);
     if (tool === "analysis") {
@@ -854,7 +859,7 @@ function AssistantWorkspaceContent({
     setInlineTool(tool);
   };
   const createTask = async (task: NewTaskKind) => {
-    if (workspaceBusy || loadingConversation || startingNewChat.current) return;
+    if (workspaceBusy || startingNewChat.current) return;
     // 交底书自己的新建流程会先保存草稿。
     if (task === "disclosure") return openDisclosure();
     startingNewChat.current = true;
@@ -896,9 +901,9 @@ function AssistantWorkspaceContent({
         onDeleteConversation={handleDeleteConversation}
         onRenameConversation={handleRenameConversation}
         onOpenDisclosure={openDisclosure}
-        disclosureBusy={workspaceBusy || Boolean(loadingConversation)}
+        disclosureBusy={workspaceBusy}
         onOpenReport={openReport}
-        reportBusy={workspaceBusy || Boolean(loadingConversation)}
+        reportBusy={workspaceBusy}
         inlineHistory
         mode={
           inlineTool ||
@@ -914,7 +919,7 @@ function AssistantWorkspaceContent({
               title="专利检索"
               subtitle="设置筛选条件，查询相关专利"
               onBack={() => switchChatMode("qa")}
-              backDisabled={workspaceRunning || Boolean(loadingConversation)}
+              backDisabled={workspaceBusy}
             />
           ) : (
             <WorkspaceTitleBar title="通用问答" as="span" />
@@ -936,6 +941,7 @@ function AssistantWorkspaceContent({
             errorMessage={searchError(messages.findLast(message => message.role === "assistant"))}
             busy={isLoading}
             activity={searchActivity}
+            onGroupingChange={grouping => setSearchActivity(grouping ? "grouping" : null)}
             restoring={Boolean(loadingConversation)}
             loadError={Boolean(conversationLoadError)}
             onGenerate={handleSend}
@@ -1014,7 +1020,7 @@ function AssistantWorkspaceContent({
                 </div>
               )}
               {isLoading && (
-                <div className="mx-auto max-w-3xl px-4 pb-4">
+                <div className="studio-chat-column pb-4">
                   <AlertMessage loading>智能体正在处理…</AlertMessage>
                 </div>
               )}
@@ -1061,7 +1067,7 @@ function AssistantWorkspaceContent({
               mode={mode}
               disabled={
                 workspaceBusy ||
-                Boolean(loadingConversation) ||
+                Boolean(approval) ||
                 Boolean(conversationLoadError)
               }
               onSelectAnalysis={() => openInlineTool("analysis")}

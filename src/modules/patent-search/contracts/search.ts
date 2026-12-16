@@ -1,6 +1,7 @@
 export interface PatentSearchResult {
   id: string;
   docNumber: string;
+  country?: string;
   kind: string;
   title: string;
   abstract: string;
@@ -9,6 +10,8 @@ export interface PatentSearchResult {
   applicant: string;
   ipcCodes: string[];
   matchSources?: Array<"keyword" | "semantic">;
+  /** 仅包含搜索引擎明确返回命中的原始检索路线 ID。 */
+  retrievalRouteIds?: string[];
   matchedSnippets?: Record<string, string[]>;
 }
 
@@ -47,6 +50,8 @@ export interface PatentSearchParams {
   /** 问答仅取有限匹配样本，避免无排序索引时全表排序。 */
   boundedRecall?: boolean;
   formula?: string;
+  /** 仅显式的外层并集可按组标注命中，默认不启用。 */
+  traceFormulaGroups?: boolean;
   id?: string;
   /** OpenSearch 默认检索标题、摘要及权利要求；旧 PostgreSQL 后端仍仅检索标题摘要。 */
   keywords?: string[];

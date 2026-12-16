@@ -6,19 +6,21 @@ import { extractNamedDocxImages } from "./docx-figures";
 import { normalizePatentSpecification } from "../domain/patent-specification";
 import { extractPdfDisclosureFigures } from "./pdf-disclosure-figures";
 import { replaceDelimitedMaterialTables } from "../domain/material-tables";
+import { disclosureTableText } from "../domain/disclosure-tables";
 import { createMaterialTableCollector } from "./material-table-collector";
+import type { DocxTableRenderer } from "./material-docx-tables";
 import { DisclosureParseInputError } from "./services/disclosure-parse/service";
 import { assertOperationActive } from "@/infrastructure/operations/cancellation";
 import { AsyncLocalStorage } from 'node:async_hooks';
 const writingPolicy=new AsyncLocalStorage<{onProgress:(completed:number,total:number)=>Promise<void>}>();
 export function withWritingExtractionPolicy<T>(onProgress:(completed:number,total:number)=>Promise<void>,action:()=>Promise<T>) {return writingPolicy.run({onProgress},action);}
 
-async function readDocument(input: { fileName: string; buffer: Buffer; cacheScope?: string }) {
+async function readDocument(input: { fileName: string; buffer: Buffer; cacheScope?: string }, renderTable?: DocxTableRenderer) {
   try {
     if (/\.docx?$/i.test(input.fileName)) {
       const direct = await withPreparationBudget(async () => /\.doc$/i.test(input.fileName)
         ? (await import("./services/disclosure-parse/legacy-doc-parser")).extractDirectDoc(input, (await import("./services/disclosure-parse/service")).extractLegacyDocText)
-        : (await import("./services/disclosure-parse/docx-direct-parser")).extractDirectDocx(input), documentTimeoutMs());
+        : (await import("./services/disclosure-parse/docx-direct-parser")).extractDirectDocx(input, { renderTable }), documentTimeoutMs());
       return { ...direct, totalPages: undefined };
     }
     const policy=writingPolicy.getStore();
@@ -89,13 +91,20 @@ export async function extractDisclosureMaterial(input: {
 }
 
 export async function extractDisclosureWritingMaterial(input: { fileName: string; buffer: Buffer; cacheScope?: string }) {
-  const material = await readDocument(input);
   const tables = createMaterialTableCollector();
+  const material = await readDocument(input, tables.render);
+  // 仅去掉整页转录与原生表格逐行逐列一致的副本。保留制表符和换行，避免把不同单元格拼成同一数值。
+  const pageTables = new Set(tables.tables.length ? material.sourceBlocks
+    .filter(block => block.page && block.origin === "vision_transcription")
+    .map(block => block.text.trim()) : []);
+  const signature = (text: string) => text.normalize().replace(/[^\S\n\t]/g, "");
+  const nativeTables = new Set(pageTables.size ? tables.tables.map(table => signature(disclosureTableText(table))) : []);
   // 将模型转录的 Markdown 表格恢复为可编辑表格，正文保持模型读取结果。
   const markdown = material.text.replace(/((?:^\|[^\n]*\|[ \t]*\n)+^\|[^\n]*\|[ \t]*(?:\n|$))/gm, group => {
     const lines = group.trim().split("\n");
     if (lines.length < 3 || !/^\|[ :|\-]+\|$/.test(lines[1].trim())) return group;
-    return lines.filter((_, index) => index !== 1).map(line => line.trim().slice(1, -1).split("|").map(cell => cell.trim()).join("\t")).join("\n") + "\n";
+    const text = lines.filter((_, index) => index !== 1).map(line => line.trim().slice(1, -1).split("|").map(cell => cell.trim()).join("\t")).join("\n");
+    return pageTables.has(group.trim()) && nativeTables.has(signature(text)) ? "" : text + "\n";
   });
   const text = normalizePatentSpecification(replaceDelimitedMaterialTables(markdown, tables.render));
   return { ...material, text, tables: tables.tables };

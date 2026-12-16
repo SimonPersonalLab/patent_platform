@@ -1,5 +1,6 @@
 import { parsePatentNumber } from "../../../../patents/domain/patent-number";
 import { compilePatentFormula } from "../../../domain/formula";
+import { independentFormulaGroups } from "@/modules/patent-search/domain/formula-groups";
 import { normalizeKeywordGroups } from "@/modules/patent-search/domain/formula-builder";
 import { compileKeywordExpressionSql, parseKeywordExpression } from "@/modules/patent-search/domain/keyword-expression";
 import {
@@ -114,8 +115,11 @@ export async function searchPatents(
     const conditions: string[] = [];
     const paramsArr: unknown[] = [];
     let paramIdx = 1;
+    const branches = params.traceFormulaGroups && formula
+      ? independentFormulaGroups(formula).map(group => compilePatentFormula(group, paramsArr)) : [];
     if (formula) {
-      conditions.push(compilePatentFormula(formula, paramsArr));
+      // 结果页复用 WHERE 中相同的参数和表达式判定命中组，不重新搜索或改变分页。
+      conditions.push(branches.length ? `(${branches.join(" OR ")})` : compilePatentFormula(formula, paramsArr));
       paramIdx = paramsArr.length + 1;
     }
     if (id) {
@@ -269,11 +273,13 @@ export async function searchPatents(
       SELECT
         p.id,
         p.doc_number,
+        p.pub_country,
         p.kind,
         p.title,
         p.abstract,
         p.app_date,
         p.pub_date,
+        ${branches.length ? `ARRAY[${branches.join(", ")}] AS matched_groups,` : ""}
         (SELECT string_agg(name, '; ') FROM cnipa.patent_applicant WHERE patent_id = p.id) AS applicants,
         (SELECT string_agg(ipc_code, ', ') FROM cnipa.patent_ipc WHERE patent_id = p.id) AS ipc_codes
       FROM cnipa.patent p
@@ -293,6 +299,7 @@ export async function searchPatents(
     const items = res.rows.map((r) => ({
       id: r.id,
       docNumber: r.doc_number,
+      country: r.pub_country || "",
       kind: r.kind || "",
       title: r.title || "",
       abstract: r.abstract || "",
@@ -303,6 +310,9 @@ export async function searchPatents(
           : String(r.pub_date || ""),
       applicant: r.applicants || "",
       ipcCodes: r.ipc_codes ? r.ipc_codes.split(", ") : [],
+      ...(branches.length && Array.isArray(r.matched_groups) ? {
+        retrievalRouteIds: branches.flatMap((_, i) => r.matched_groups[i] === true ? ["formula-group:" + i] : []),
+      } : {}),
     }));
 
     return {

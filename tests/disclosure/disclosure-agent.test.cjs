@@ -353,10 +353,10 @@ test("Word 导出保留正文附图，表格后仅追加已填写的关键术语
   );
   const afterTable = xml.slice(xml.lastIndexOf("</w:tbl>") + "</w:tbl>".length);
   assert.deepEqual(Array.from(afterTable.matchAll(/<w:t\b[^>]*>([^<]+)<\/w:t>/g), match => match[1]), [
-    "关键术语：T&amp;S（测量温度的器件）；NTC",
+    "关键术语释义", "T&amp;S", "测量温度的器件", "NTC",
   ]);
   const withoutKeywords = new AdmZip(await exportDisclosure({ ...state, images: [], keywords: [{ term: " ", definition: "" }] }, [], 3));
-  assert.doesNotMatch(withoutKeywords.readAsText("word/document.xml"), /关键术语：/);
+  assert.doesNotMatch(withoutKeywords.readAsText("word/document.xml"), /关键术语/);
   assert.equal(xml.includes("{{技术方案}}"), false);
   await assert.rejects(() => exportDisclosure(state, [], 3), /附图不完整/);
 });

@@ -401,7 +401,7 @@ test("参考专利卡片渲染元数据、证据片段及追问入口", async ()
           context: "",
           patents: [
             { ...patent(), number: 1 },
-            { ...patent("two"), number: 2 },
+            { ...patent("two"), number: 2, docNumber: "117691095", kind: "B" },
           ],
         },
       },
@@ -409,6 +409,8 @@ test("参考专利卡片渲染元数据、证据片段及追问入口", async ()
     }),
   );
   assert.match(html, /CN123456789A/);
+  assert.match(html, /\[专利2\] CN117691095B/);
+  assert.match(html, /CN117691095B <sup/);
   assert.match(html, /申请日：/);
   assert.match(html, /2023-02-07/);
   assert.doesNotMatch(html, /公开日：|2024-01-01/);

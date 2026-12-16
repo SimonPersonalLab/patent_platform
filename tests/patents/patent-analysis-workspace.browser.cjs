@@ -114,7 +114,7 @@ test("专利解析输入、上传与任务切换", async t => {
       for (const source of ["输入公开号", "上传文件"]) {
         await button(source).click();
         await focus.focus();
-        await form.getByRole("group", {name:"文本编辑工具"}).waitFor();
+        assert.equal(await page.getByRole("group", { name: "文本编辑工具" }).count(), 0);
         const clear = await button("清空").boundingBox();
         const submit = await start.boundingBox();
         const requirements = await focus.boundingBox();

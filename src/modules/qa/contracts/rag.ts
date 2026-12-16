@@ -29,6 +29,7 @@ export interface PatentEvidence {
   id: string;
   number: number;
   docNumber: string;
+  country?: string;
   kind?: string;
   title: string;
   applicant: string;

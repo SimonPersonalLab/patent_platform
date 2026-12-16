@@ -1076,8 +1076,34 @@ test("分步服务：章节需用户原稿和方案，仅显式优化；分栏�
     { term: "已有术语", definition: "工程师填写" },
     { term: "NTC", definition: "" },
   ]);
+  const manualState = {
+    ...state,
+    keywords: [{ term: "NTC", definition: "工程师核对的含义" }, { term: "AI", definition: "" }],
+    suggestions: [savedSuggestion],
+  };
+  const extract = command("explain-terms");
+  const terms = await runDisclosureFeature("terms", { state: manualState, command: extract, result: result() });
+  assert.equal(calls.findLast(([name]) => name === "terms")[1].includeTechnicalTerms, true);
+  assert.deepEqual(terms.keywords, [...manualState.keywords, { term: "温度传感器", definition: "" }]);
+  const extracted = applyModelResult(manualState, terms, extract);
+  assert.match(extracted.messages.at(-1).text, /新增 1 个术语/);
+  assert.deepEqual(extracted.suggestions, [savedSuggestion]);
+  const repeated = await runDisclosureFeature("terms", { state: extracted, command: extract, result: result() });
+  assert.match(repeated.reply, /未找到新的/);
+  assert.deepEqual(repeated.keywords, extracted.keywords);
   await runDisclosureFeature("problems", { state, command: command("optimize-solution"), result: result() });
   assert.deepEqual(calls.find(([name]) => name === "problems")[1], { technicalSolution: state.sections.technicalSolution });
+  const withTable = structuredClone(state);
+  const { updatePastedTables } = require("../../src/modules/disclosure/domain/pasted-tables.ts");
+  updatePastedTables(withTable, command("paste-table", {
+    section: "technicalSolution",
+    tableRows: [["流量阈值", "23 L/min"].map(text => ({ text, rowSpan: 1, columnSpan: 1 }))],
+  }));
+  await runDisclosureFeature("problems", { state: withTable, command: command("check-solution"), result: result() });
+  assert.match(calls.findLast(([name]) => name === "problems")[1].technicalSolution, /流量阈值\t23 L\/min/);
+  await runDisclosureFeature("terms", { state: withTable, command: extract, result: result() });
+  assert.match(calls.findLast(([name]) => name === "terms")[1].techSolution, /流量阈值\t23 L\/min/);
+  assert.equal(withTable.sections.technicalSolution, state.sections.technicalSolution);
   const imageId = crypto.randomUUID();
   state.images.push({
     id: imageId,
@@ -1105,6 +1131,17 @@ test("分步服务：章节需用户原稿和方案，仅显式优化；分栏�
   const failed = await runDisclosureFeature("images", input);
   assert.equal(failed.imageChecks[0].detection, "failed");
   assert.equal(failed.imageChecks[0].review.status, "failed");
+  assert.doesNotMatch(failed.imageChecks[0].reason, /offline/);
+  const other = { ...state.images[0], id: crypto.randomUUID(), detection: "passed", reason: "上次已通过" };
+  const single = command("check-images", { imageId });
+  const withOther = { ...state, images: [other, state.images[0]], suggestions: [savedSuggestion] };
+  failImages = false;
+  const retry = await runDisclosureFeature("images", { ...input, state: withOther, command: single });
+  assert.deepEqual(retry.imageChecks.map(check => check.id), [imageId]);
+  const rechecked = applyModelResult(withOther, retry, single);
+  assert.deepEqual(rechecked.images[0], other);
+  assert.equal(rechecked.images[1].review.status, "warning");
+  assert.deepEqual(rechecked.suggestions, [savedSuggestion]);
   const organized = await runDisclosureFeature("materials", {
     state,
     command: command("message"),
@@ -1320,6 +1357,76 @@ test("采纳入口拒绝旧建议中的新技术，手工编辑才会记录新�
     command("edit", { section: "technicalSolution", content: revised }),
   );
   assert.equal(getUserTechnicalSolution(stored), revised);
+});
+
+test("带附表的章节提取后保留正文和各章原表，不生成含标记的伪优化建议", async () => {
+  const { createMaterialTableCollector } = require("../../src/modules/disclosure/server/material-table-collector.ts");
+  const { extractDisclosureSections } = require("../../src/modules/disclosure/domain/material-sections.ts");
+  const { tablesForSection, disclosureTableText } = require("../../src/modules/disclosure/domain/disclosure-tables.ts");
+  const { updatePastedTables } = require("../../src/modules/disclosure/domain/pasted-tables.ts");
+  const { exportDisclosure } = require("../../src/modules/disclosure/server/export.ts");
+  const AdmZip = require("adm-zip");
+  const state = stateWithSolution();
+  updatePastedTables(state, command("paste-table", {
+    section: "beneficialEffects",
+    tableRows: [[{ text: "手动粘贴的数据", rowSpan: 1, columnSpan: 1 }]],
+  }));
+  const collector = createMaterialTableCollector();
+  const titles = { techBackground: "技术背景", beneficialEffects: "有益效果", protectionPoints: "技术关键点和欲保护点" };
+  const text = Object.values(titles).map(title => {
+    const row = [{ column: 1, text: "项目" }, { column: 2, text: title + "数据" }];
+    return title + "\n" + title + "原文。\n" + collector.render([row], "");
+  }).join("\n");
+  state.sources.push({ id: "doc", label: "对照数据.docx", text, tables: collector.tables });
+  const result = extractDisclosureSections(state);
+  assert.equal(result.patches.length, 3);
+  const next = stateSchema.parse(applyModelResult(state, result, command("message")));
+  assert.deepEqual(next.suggestions, []);
+  for (const [section, title] of Object.entries(titles)) {
+    assert.ok(next.sections[section].includes(title + "原文。"));
+    assert.doesNotMatch(next.sections[section], /交底书附表-/);
+    assert.deepEqual(tablesForSection(next, section).map(disclosureTableText),
+      [...(section === "beneficialEffects" ? ["手动粘贴的数据"] : []), "项目\t" + title + "数据"]);
+  }
+  const document = new AdmZip(await exportDisclosure(next, [], 1)).readAsText("word/document.xml");
+  assert.doesNotMatch(document, /交底书附表-/);
+  assert.match(document, /技术背景数据[\s\S]*手动粘贴的数据[\s\S]*有益效果数据[\s\S]*技术关键点和欲保护点数据/);
+});
+
+test("历史附表标记不显示、不允许直接采用，同章后续有效建议仍可展示和采用", async () => {
+  const { createElement } = require("react");
+  const { renderToStaticMarkup } = require("react-dom/server");
+  const { ChapterSuggestion } = require("../../src/modules/disclosure/components/guided/chapter-suggestion.tsx");
+  const { tableMarker } = require("../../src/modules/disclosure/domain/disclosure-tables.ts");
+  let stored = stateWithChapters();
+  const section = "beneficialEffects";
+  const marker = tableMarker(crypto.randomUUID());
+  const content = "提取的原文。" + marker + "以下为原材料所附表格。";
+  stored.suggestions = [{ section, content, sourceQuotes: [{ sourceId: "doc", quote: content }], reason: "复制原文" }];
+  const task = () => ({ id: "test", state: structuredClone(stored), lastOperationId: null });
+  const render = () => renderToStaticMarkup(createElement(ChapterSuggestion, {
+    task: task(), section, currentText: stored.sections[section], feedback: null,
+    disabled: false, dirty: false, onAccept() {},
+  }));
+  const { executeDisclosure } = loadMocked("../../src/modules/disclosure/server/runtime.ts", {
+    "../../../bootstrap/mastra": { mastra: {} }, "./patent-search": {},
+    "./task-service": {
+      getDisclosureTask: async () => task(), claimDisclosure: async () => task(), failDisclosure: async () => {},
+      commitDisclosure: async (_resource, _id, _cmd, state) => { stored = state; return { state }; },
+    },
+  });
+  const accept = () => executeDisclosure("user", "test", command("accept", { section }));
+  assert.equal(render(), "");
+  const before = structuredClone(stored);
+  await assert.rejects(accept(), error => error.status === 409);
+  assert.deepEqual(stored, before);
+  const valid = "改善冷却效果，见附表一。";
+  stored.suggestions.push({ section, content: valid, reason: "优化" });
+  const html = render();
+  assert.ok(html.includes(valid));
+  assert.ok(!html.includes(marker));
+  await accept();
+  assert.equal(stored.sections[section], valid);
 });
 
 test("采纳章节建议记录最近一次采纳前的原文，保存后保留", async () => {

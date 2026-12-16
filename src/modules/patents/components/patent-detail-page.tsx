@@ -8,6 +8,7 @@ import { PatentImageGallery } from "@/modules/patents/components/patent-image-ga
 import { PatentText } from "@/modules/patents/components/patent-text";
 import { PatentExportButtons } from "@/modules/patents/components/patent-export-buttons";
 import { patentSearchReturnHref } from "@/modules/patent-search/client/navigation";
+import { formatPublicationNumber } from "../domain/patent-number";
 import { findPatentImage, splitPatentImageText } from "../domain/inline-patent-images";
 
 function DetailItem({ label, value }: { label: string; value: string }) {
@@ -230,7 +231,7 @@ export default async function PatentDetailPage({
         <div className="py-6 sm:py-8">
           <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-primary">
             <span>{patentKindLabel(patent.kind)}</span>
-            <span>· 公开号：{patent.docNumber || "未知"}</span>
+            <span>· 公开号：{formatPublicationNumber(patent) || "未知"}</span>
             {patent.appDate && <span>· 申请日：{patent.appDate}</span>}
           </div>
           <h1 className="mt-3 max-w-4xl break-words text-2xl font-semibold leading-tight tracking-tight text-balance sm:text-3xl">

@@ -1,5 +1,5 @@
 import type { DisclosureState, ModelResult } from "../contracts";
-import { updateTablePlacements, withoutTableMarkers } from "./disclosure-tables";
+import { tablePlacementsForQuotes, updateTablePlacements, withoutTableMarkers } from "./disclosure-tables";
 
 export class TechnicalSolutionPolicyError extends Error {}
 
@@ -71,12 +71,14 @@ export function applyExtractedUserSolution(
     )
   )
     return state;
-  const text = withoutTableMarkers(resolveTechnicalSolutionQuotes(
-    state,
-    result.technicalSolutionQuotes,
-  ));
-  if (!text) return state;
+  const original = resolveTechnicalSolutionQuotes(state, result.technicalSolutionQuotes);
+  if (!original) return state;
+  const text = withoutTableMarkers(original);
+  // 回导仅含表格的方案时保留附表，仍要求工程师补充方案正文。
+  if (!text.trim() && !tablePlacementsForQuotes(state, "technicalSolution", result.technicalSolutionQuotes).length)
+    return state;
   const placements = updateTablePlacements(state, "technicalSolution", result.technicalSolutionQuotes);
+  if (!text.trim()) return { ...state, tablePlacements: placements };
   return {
     ...state,
     technicalSolutionQuotes: result.technicalSolutionQuotes,

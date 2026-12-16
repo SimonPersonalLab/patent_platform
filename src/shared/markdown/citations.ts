@@ -6,7 +6,7 @@ type MarkdownNode = {
 };
 
 /** 转换 Markdown 文本节点，不解析原始 HTML，不触碰代码或链接地址。 */
-export function remarkCitationSuperscript() {
+export function remarkCitationSuperscript(formatText?: (value: string) => string) {
   return (tree: MarkdownNode) => {
     const visit = (node: MarkdownNode) => {
       if (
@@ -21,6 +21,7 @@ export function remarkCitationSuperscript() {
           visit(child);
           return [child];
         }
+        if (formatText) child.value = formatText(child.value);
         const parts: MarkdownNode[] = [];
         let end = 0;
         for (const match of child.value.matchAll(

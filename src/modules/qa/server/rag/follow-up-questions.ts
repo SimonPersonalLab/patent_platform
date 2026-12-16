@@ -1,4 +1,5 @@
 import type { PatentEvidence } from "../../contracts/rag";
+import { formatPublicationNumber } from "@/modules/patents/domain/patent-number";
 
 /** 推荐问题作为独立元数据保存，不混入答复正文或引注。 */
 export function extractQaFollowUps(text: string) {
@@ -63,13 +64,14 @@ export function selectQaFollowUps(
     if (valid.length === 3) break;
   }
   // 兼容未遵循结构化附录的模型；追问承接当前回答，不声称已取得新证据。
-  const defaults = patents.length
+  const [first, second] = patents.slice(0, 2).map(formatPublicationNumber);
+  const defaults = first
     ? [
-        `专利 ${patents[0].docNumber} 的核心权利要求是什么？`,
-        `专利 ${patents[0].docNumber} 的技术方案如何具体实现？`,
-        patents.length > 1
-          ? `专利 ${patents[0].docNumber} 与 ${patents[1].docNumber} 有哪些技术差异？`
-          : `专利 ${patents[0].docNumber} 有哪些潜在应用场景和实施难点？`,
+        `专利 ${first} 的核心权利要求是什么？`,
+        `专利 ${first} 的技术方案如何具体实现？`,
+        second
+          ? `专利 ${first} 与 ${second} 有哪些技术差异？`
+          : `专利 ${first} 有哪些潜在应用场景和实施难点？`,
       ]
     : [
         "能结合一个具体例子解释上述内容吗？",

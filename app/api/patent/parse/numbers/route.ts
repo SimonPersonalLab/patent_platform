@@ -1,7 +1,10 @@
 import { z } from "zod";
 import { cancellableRequest } from "@/infrastructure/operations/cancellation";
 import { getAnonymousResourceId } from "@/modules/conversations/server/anonymous-session";
-import { parsePatentNumber } from "@/modules/patents/domain/patent-number";
+import {
+  formatPublicationNumber,
+  parsePatentNumber,
+} from "@/modules/patents/domain/patent-number";
 import { getPatentComparisonMaterials } from "@/modules/patents/server/repository";
 import { searchPatents } from "@/modules/patent-search/server/services/patent-search/service";
 import type { PatentSearchResult } from "@/modules/patent-search/contracts/search";
@@ -30,25 +33,31 @@ async function parseNumbers(request: Request) {
   let stage = "读取数据库专利";
   try {
     const { numbers, customFocus } = requestSchema.parse(await request.json());
-    const parsed = numbers.map(parsePatentNumber);
-    if (parsed.some((number) => !number))
-      return Response.json(
-        { error: "公开号格式不正确，例如 CN224582269U" },
-        { status: 400 },
+    const unique = new Map<string, string>();
+    for (const raw of numbers) {
+      const parsed = parsePatentNumber(raw);
+      if (!parsed)
+        return Response.json(
+          { error: "公开号格式不正确，例如 CN224582269U" },
+          { status: 400 },
+        );
+      unique.set(
+        formatPublicationNumber({ docNumber: parsed.normalized }),
+        parsed.normalized,
       );
-    const unique = [...new Set(parsed.map((number) => number!.normalized))];
+    }
     if (request.headers.get("x-patent-background") === "true") {
       const { createAnalysisJob } =
         await import("@/modules/patents/server/analysis-jobs");
       const job = await createAnalysisJob(
         await getAnonymousResourceId(),
-        unique.map((number) => ({ name: number, number })),
+        Array.from(unique, ([name, number]) => ({ name, number })),
         customFocus,
       );
       return Response.json({ success: true, job }, { status: 202 });
     }
     const patents: PatentSearchResult[] = [];
-    for (const number of unique) {
+    for (const [displayNumber, number] of unique) {
       const found = await searchPatents({
         docNumber: number,
         limit: 2,
@@ -57,12 +66,16 @@ async function parseNumbers(request: Request) {
       });
       if (!found.items.length)
         return Response.json(
-          { error: `数据库未收录 ${number}，请核对公开号或上传专利文件` },
+          {
+            error: `数据库未收录 ${displayNumber}，请核对公开号或上传专利文件`,
+          },
           { status: 404 },
         );
       if (found.items.length > 1)
         return Response.json(
-          { error: `${number} 对应多份文献，请补全 A、B、U 等文献类型后缀` },
+          {
+            error: `${displayNumber} 对应多份文献，请补全 A、B、U 等文献类型后缀`,
+          },
           { status: 409 },
         );
       if (!patents.some((patent) => patent.id === found.items[0].id))
@@ -74,10 +87,11 @@ async function parseNumbers(request: Request) {
     );
     const inputs = patents.map((patent) => {
       const material = materials.get(patent.id);
+      const publicationNumber = formatPublicationNumber(patent);
       return {
-        patent,
+        publicationNumber,
         input: {
-          bibliographicData: `数据库公开文献号：${patent.docNumber}；文献类型：${patent.kind}\n申请人：${patent.applicant}\n申请日：${patent.appDate}\n公开日：${patent.pubDate}\nIPC：${patent.ipcCodes.join("、")}`,
+          bibliographicData: `数据库公开文献号：${publicationNumber}；文献类型：${patent.kind}\n申请人：${patent.applicant}\n申请日：${patent.appDate}\n公开日：${patent.pubDate}\nIPC：${patent.ipcCodes.join("、")}`,
           title: storedText(patent.title),
           abstract: storedText(patent.abstract),
           claims: splitExportClaims(material?.claims || "").join("\n"),
@@ -88,28 +102,25 @@ async function parseNumbers(request: Request) {
         },
       };
     });
-    for (const { patent, input } of inputs) {
+    for (const { publicationNumber, input } of inputs) {
       if (!patentParseRequestSchema.safeParse(input).success)
         return Response.json(
           {
-            error: `${patent.docNumber} 的数据库正文不足或格式异常，请上传专利文件`,
+            error: `${publicationNumber} 的数据库正文不足或格式异常，请上传专利文件`,
           },
           { status: 422 },
         );
     }
     const analyses = [];
     const summarySources: PatentParseInput[] = [];
-    for (const { patent, input } of inputs) {
-      stage = `解析 ${patent.docNumber}`;
+    for (const { publicationNumber, input } of inputs) {
+      stage = `解析 ${publicationNumber}`;
       const { result, meta } = await parsePatentContent(input, [], {
         customFocus,
       });
       summarySources.push(input);
       analyses.push({
-        fileName: `${patent.docNumber} · ${storedText(patent.title)}`.slice(
-          0,
-          240,
-        ),
+        fileName: `${publicationNumber} · ${input.title}`.slice(0, 240),
         result,
         meta,
       });

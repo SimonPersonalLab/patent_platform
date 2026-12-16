@@ -55,7 +55,7 @@ test("检索报告执行用户确认的原式，仅限制前十篇，不附加�
   const execute = declaration.initializer.arguments[0].properties.find(prop => prop.name?.getText(source) === "execute");
   const calls = [];
   const context = { exports: {}, z: { string: () => ({ trim() { return this; }, min() { return this; }, max() { return this; }, parse: text => text }) },
-    searchStrategySchema: { parse: value => value }, parsePatentFormula() {},
+    searchStrategySchema: { parse: value => value }, parsePatentFormula: require("../../src/modules/patent-search/domain/formula.ts").parsePatentFormula,
     buildRetrievalPlan: () => ({}), searchPatents: async query => { calls.push(query); return { total: 35, items: Array.from({ length: 10 }, (_, index) => ({ id: String(index) })) }; },
   };
   vm.runInNewContext(ts.transpileModule(`exports.execute = ${execute.initializer.getText(source)}`, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText, context);
@@ -64,4 +64,12 @@ test("检索报告执行用户确认的原式，仅限制前十篇，不附加�
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{ formula, sortBy: "relevance", limit: 10, offset: 0 }]);
   assert.equal(result.retrievalRounds[0].total, 35);
   assert.equal(result.retrievalRounds[0].returned, 10);
+  const union = '("汽车" AND NOT "燃油") OR (IPC=H01M)';
+  context.searchPatents = async query => {
+    calls.push(query);
+    return { total: 1, items: [{ id: "D1", retrievalRouteIds: ["formula-group:0", "formula-group:1"] }] };
+  };
+  const grouped = await context.exports.execute({ inputData: { strategy: {}, disclosure: {}, generatedFormula: union } });
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[1])), { formula: union, sortBy: "relevance", limit: 10, offset: 0, traceFormulaGroups: true });
+  assert.deepEqual(grouped.searchResult.items[0].retrievalRouteIds, ["formula-group:0", "formula-group:1"]);
 });

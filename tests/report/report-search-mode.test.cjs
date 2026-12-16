@@ -15,6 +15,28 @@ const route = () => ({ id: "feature-F1", featureId: "F1", purpose: "SEMANTIC", l
 const plan = r => ({ mode: "feature-semantic", features: [{ id: "F1", text: "温度反馈控制机制", importance: "KEY", isInnovation: false, synonyms: [] }], routes: [r] });
 const config = getPatentSearchConfig({ OPENSEARCH_URL: "http://localhost:9200" });
 
+test("旧记录只保存结构化同义组时，预览、IPC 切换和实际检索均保留 OR，重新编辑后以新分组为准", async () => {
+  const keywords = ["激光雷达", "LiDAR", "IMU"];
+  const groups = [{ keywords: keywords.slice(0, 2), operator: "OR" }, { keywords: ["IMU"], operator: "AND" }];
+  const old = { ...route(), keywords, ipcCodes: ["G01S"],
+    keywordQuery: { fields: ["title"], terms: keywords, groups, operator: "all", ipcCodes: [] } };
+  const expected = '(("激光雷达" OR "LiDAR") AND "IMU")';
+  assert.equal(reportFeatureFormula(old), expected);
+  const withIpc = setReportSearchMode(old, "keywords_ipc");
+  assert.equal(withIpc.formula, expected + " AND (G01S)");
+  assert.equal(setReportSearchMode(setReportSearchMode(old, "ipc"), "keywords").formula, expected);
+  const confirmed = confirmFeatureSearchPlan(plan(old)).routes[0];
+  assert.deepEqual(confirmed.keywordQuery.groups, groups);
+  for (const [input, sizes] of [[confirmed, [2, 1]], [{ ...old, keywordGroups: [] }, [1, 1, 1]]]) {
+    let query;
+    await retrieveKeywordFeature(input, 20, { config, request: async (_path, body) => {
+      query = body.query;
+      return { hits: { hits: [] } };
+    } });
+    assert.deepEqual(query.bool.must[0].bool.must.map(group => group.bool.should.length), sizes);
+  }
+});
+
 test("自动检索式默认不带IPC，切换两种方式保留候选并贯穿确认与复制", () => {
   const original = route();
   assert.equal(reportSearchMode(original), "keywords");

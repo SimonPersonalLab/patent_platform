@@ -340,18 +340,24 @@ ${disclosureKeywordRules}
   return keywords.slice(0, disclosureSearchLimits(disclosure).keywords);
 }
 
+const textSourceLimitation = "来源为纯文本，无法检查文件中未包含的附图或表格格式。";
+
 export async function parseDisclosureText(
   disclosureText: string,
-  options: { extractKeywords?: boolean; purpose?: "search" | "full"; minimumTextLength?: number } = {},
+  options: { extractKeywords?: boolean; purpose?: "search" | "full"; minimumTextLength?: number; cacheScope?: string } = {},
 ): Promise<ParsedDisclosure> {
-  // 保留换行，便于识别模板栏目和栏目之间的边界。
-  const normalized = disclosureText
-    .replace(/\r\n/g, "\n")
+  // Word 段落之间会额外插入空行。检索保留栏目边界与行内制表符，统一不同来源的空白。
+  const text = disclosureText
+    .replace(/\r\n?/g, "\n")
     .replace(/ +/g, " ")
     .trim();
-  if (normalized.length < (options.minimumTextLength ?? 80)) {
+  const normalized = options.purpose === "search"
+    ? text.split("\n").map(line => line.trim()).filter(Boolean).join("\n")
+    : text;
+  const minimum = options.minimumTextLength ?? (options.purpose === "search" ? 20 : 80);
+  if (normalized.length < minimum) {
     throw new DisclosureParseInputError(
-      "未能从文件中提取足够文本，请确认上传的是可编辑的专利交底书",
+      options.purpose === "search" ? `未提取到足够文本，请提供至少 ${minimum} 字的技术方案正文。` : "未能从文件中提取足够文本，请确认上传的是可编辑的专利交底书",
       422,
     );
   }
@@ -362,7 +368,7 @@ export async function parseDisclosureText(
       422,
     );
   return withPreparationBudget(async () => {
-    const parsed = await parseIndexedMaterial(normalized, (prompt, fields) =>
+    const classify = () => parseIndexedMaterial(normalized, (prompt, fields) =>
       traceStage("strategy.classify_fragments", async () => {
         const response = await preparationCall(
           (signal) =>
@@ -380,6 +386,13 @@ export async function parseDisclosureText(
       }),
       { purpose: options.purpose },
     );
+    // 同一用户的相同正文复用栏目定位，文件特有的来源、识别警告与可选关键词在其后补充。
+    const parsed = options.purpose === "search"
+      ? await preparationCheckpoint("search-sections-v2", normalized, value => parsedDisclosureSchema.parse(value), classify, {
+          scope: options.cacheScope, firstResultWins: true,
+          reusable: value => !!value.technicalSolution && !value.parseWarnings?.length,
+        })
+      : await classify();
     if (options.extractKeywords !== false && parsed.technicalSolution) {
       try {
         parsed.searchKeywords = await extractDisclosureSearchKeywords(parsed);
@@ -397,7 +410,10 @@ export async function parseDisclosureText(
       if (!text) return [];
       return [{ id: `DISC-${String(normalizedBlockCounter++).padStart(4, "0")}`, text, locator: `提取文本段落${normalizedBlockCounter - 1}（页码未知）` }];
     });
-    return parsedDisclosureSchema.parse({ ...parsed, sourceBlocks });
+    return parsedDisclosureSchema.parse({
+      ...parsed, sourceBlocks,
+      ...(options.purpose === "search" ? { parseMode: "text", sourceLimitations: [textSourceLimitation] } : {}),
+    });
   });
 }
 
@@ -498,6 +514,15 @@ const parsedFileCache = new Map<
 >();
 const pendingFiles = new Map<string, Promise<ParsedDisclosure>>();
 
+// 纯正文可复用直接输入的证据编号。软换行拆出的各行仍定位到同一个 Word 段落。
+function matchWordParagraphs(blocks: NonNullable<ParsedDisclosure["sourceBlocks"]>, paragraphs: ParsedDisclosure["sourceBlocks"]) {
+  if (!paragraphs || blocks.some(block => block.origin !== "native_text" || block.tableContext || block.page)) return;
+  const lines = blocks.flatMap(block => block.text.split(/\r\n?|\n/).flatMap(line =>
+    line.trim() ? [{ ...block, text: line.trim() }] : []));
+  if (lines.length !== paragraphs.length || lines.some((line, index) => line.text !== paragraphs[index].text)) return;
+  return lines.map((line, index) => ({ ...line, id: paragraphs[index].id }));
+}
+
 export async function parseDisclosureFile(input: {
   fileName: string;
   buffer: Buffer;
@@ -539,12 +564,20 @@ export async function parseDisclosureFile(input: {
   if (cached) return structuredClone(cached.value);
   const pending = key && pendingFiles.get(key);
   if (pending) return structuredClone(await pending);
+  const textOptions = {
+    extractKeywords: input.extractKeywords, purpose: input.purpose, cacheScope: input.cacheScope,
+  };
   const execute = async () => {
     if ((isDoc || isDocx) && input.multimodal !== true) {
       const material = isDoc
         ? await (await import("./legacy-doc-parser")).extractDirectDoc(input, extractLegacyDocText)
         : await (await import("./docx-direct-parser")).extractDirectDocx(input);
-      const parsed = await traceStage("strategy.parse_direct_word_sections", () => parseDisclosureText(material.text, { extractKeywords: input.extractKeywords, purpose: input.purpose }));
+      const parsed = await traceStage("strategy.parse_direct_word_sections", () => parseDisclosureText(material.text, textOptions));
+      // 不能丢弃表格、附图和不完整识别的来源与提示。
+      if (input.purpose === "search" && !material.warnings.length && material.sourceLimitations.length === 1) {
+        const sourceBlocks = matchWordParagraphs(material.sourceBlocks, parsed.sourceBlocks);
+        if (sourceBlocks) return { ...parsed, sourceBlocks };
+      }
       return parsedDisclosureSchema.parse({ ...parsed, sourceBlocks: material.sourceBlocks,
         parseMode: material.sourceBlocks.some(block => block.origin === "vision_transcription" || block.origin === "vision_observation") ? "multimodal" : "text",
         sourceLimitations: material.sourceLimitations,
@@ -555,7 +588,7 @@ export async function parseDisclosureFile(input: {
       const { extractMultimodalDisclosure } = await import("./multimodal-parser");
       try {
         const material = await traceStage("upload.multimodal_pages", () => extractMultimodalDisclosure(input));
-        const parsed = await traceStage("strategy.parse_visual_sections", () => parseDisclosureText(material.text, { extractKeywords: input.extractKeywords, purpose: input.purpose }));
+        const parsed = await traceStage("strategy.parse_visual_sections", () => parseDisclosureText(material.text, textOptions));
         return parsedDisclosureSchema.parse({ ...parsed, sourceBlocks: material.sourceBlocks, parseMode: "multimodal", pageCount: material.totalPages,
           sourceLimitations: ["所有页面均已交由多模态模型读取，原生文字层仅在模型核对可用后保留；附图关系为可见图示的识别描述，已单独标识，不是原文逐字转录。"],
           parseWarnings: [...(parsed.parseWarnings || []), ...material.warnings].slice(0, 10),
@@ -568,13 +601,13 @@ export async function parseDisclosureFile(input: {
       }
     }
     const parsed = await traceStage("strategy.parse_sections", () =>
-      parseDisclosureText(input.buffer.toString("utf8"), { extractKeywords: input.extractKeywords, purpose: input.purpose }),
+      parseDisclosureText(input.buffer.toString("utf8"), textOptions),
     );
     parsed.parseMode = "text";
-    parsed.sourceLimitations = ["来源为纯文本，无法检查文件中未包含的附图或表格格式。"];
+    parsed.sourceLimitations = [textSourceLimitation];
     return parsed;
   };
-  const resume = () => input.purpose !== "search" ? execute() : preparationCheckpoint("parsed-file-v1", key, value => parsedDisclosureSchema.parse(value), execute,
+  const resume = () => !key || input.purpose !== "search" ? execute() : preparationCheckpoint("parsed-file-v2", key, value => parsedDisclosureSchema.parse(value), execute,
     { scope: input.cacheScope, reusable: value => !!value.technicalSolution && !(value.parseWarnings || []).length });
   const operation = !isTxt ? withPreparationBudget(resume, documentTimeoutMs()) : resume();
   if (key && pendingFiles.size < 20) pendingFiles.set(key, operation);

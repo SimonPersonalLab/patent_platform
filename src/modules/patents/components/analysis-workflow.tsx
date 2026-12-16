@@ -26,6 +26,7 @@ import {
   SectionNavigationButton,
 } from "@/shared/ui/section-navigation";
 import { cn } from "@/shared/utils";
+import { AnalysisMarkdown } from "./analysis-markdown";
 
 export type PatentAnalysisData = {
   fileName: string;
@@ -235,9 +236,9 @@ export function AnalysisWorkflow({
                 <h2 className="mt-4 break-words text-xl font-semibold tracking-tight text-balance sm:text-2xl">
                   {selected.result.inventionName || selected.fileName}
                 </h2>
-                <p className="mt-3 max-w-[75ch] whitespace-pre-wrap text-[15px] leading-7 text-foreground/85 sm:text-base">
+                <AnalysisMarkdown className="mt-3 max-w-[75ch] text-[15px] leading-7 text-foreground/85 sm:text-base">
                   {insight || "这条解析记录暂无可展示的技术内容。"}
-                </p>
+                </AnalysisMarkdown>
                 <div className="mt-5 flex flex-wrap gap-2 text-sm">
                   <InfoPill icon={FileText}>
                     {selected.result.applicationType}
@@ -308,9 +309,9 @@ export function AnalysisWorkflow({
                         关注方向：{selected.result.customFocus}
                       </p>
                     )}
-                    <p className="mt-3 whitespace-pre-wrap break-words leading-7">
+                    <AnalysisMarkdown className="mt-3 leading-7">
                       {selected.result.customAnalysis}
-                    </p>
+                    </AnalysisMarkdown>
                   </section>
                 )}
                 {detailSections.map((section) => (
@@ -475,9 +476,9 @@ function AnalysisDetailCard({
         </div>
         <CollapsibleContent>
           <div className="ml-0 mt-4 border-l-2 border-primary/20 pl-4 sm:ml-12">
-            <p className="max-w-[75ch] whitespace-pre-wrap break-words text-[15px] leading-7 text-foreground/85">
+            <AnalysisMarkdown className="max-w-[75ch] text-[15px] leading-7 text-foreground/85">
               {content || "原文未披露。"}
-            </p>
+            </AnalysisMarkdown>
           </div>
         </CollapsibleContent>
       </article>
@@ -537,9 +538,9 @@ function SummaryModuleCard({
           <div className="ml-0 mt-4 border-l-2 border-primary/20 pl-4 sm:ml-12">
             <ul className="max-w-[75ch] space-y-3 text-[15px] leading-7 text-foreground/85">
               {section.items.map((item, itemIndex) => (
-                <li key={`${item}-${itemIndex}`} className="flex gap-2">
-                  <span className="mt-3 h-1.5 w-1.5 shrink-0 rounded-full bg-primary/70" />
-                  <span>{item}</span>
+                <li key={itemIndex} className="flex gap-2">
+                  {section.items.length > 1 && <span aria-hidden="true" className="mt-3 h-1.5 w-1.5 shrink-0 rounded-full bg-primary/70" />}
+                  <AnalysisMarkdown className="flex-1">{item}</AnalysisMarkdown>
                 </li>
               ))}
             </ul>

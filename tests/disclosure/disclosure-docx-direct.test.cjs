@@ -11,6 +11,10 @@ const {
 const {
   parseDisclosureFile,
 } = require("../../src/modules/disclosure/server/services/disclosure-parse/service.ts");
+const {
+  extractDisclosureMaterial,
+  extractDisclosureWritingMaterial,
+} = require("../../src/modules/disclosure/server/material-parser.ts");
 const png = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
   "base64",
@@ -68,16 +72,10 @@ test("原生表格读取顺序、横纵合并和空单元格不丢失，不重�
   assert.ok(result.sourceBlocks.every((b) => b.page === undefined));
 });
 
-test("原生表格工具生成的数据可恢复、显示和导出，保留行列与主要样式", async () => {
+test("真实 DOCX 写作入口保留原生表格的来源、行列和样式，正文、预览及 Word 导出不重复", async () => {
   const { createElement } = require("react");
   const { renderToStaticMarkup } = require("react-dom/server");
   const { DisclosureSectionTables } = require("../../src/modules/disclosure/components/disclosure-section-tables.tsx");
-  const { replaceDocxMaterialTables } = require("../../src/modules/disclosure/server/material-docx-tables.ts");
-  const { createMaterialTableCollector } = require("../../src/modules/disclosure/server/material-table-collector.ts");
-  const extractDisclosureWritingMaterial = async ({ buffer }) => {
-    const collector = createMaterialTableCollector();
-    return { text: replaceDocxMaterialTables(buffer, collector.render), tables: collector.tables };
-  };
   const { initialState, stateSchema } = require("../../src/modules/disclosure/contracts.ts");
   const { extractDisclosureSections } = require("../../src/modules/disclosure/domain/material-sections.ts");
   const { applyExtractedUserChapters } = require("../../src/modules/disclosure/domain/chapter-policy.ts");
@@ -101,12 +99,22 @@ test("原生表格工具生成的数据可恢复、显示和导出，保留行�
     rows.map(row => `<w:tr>${row.map(text => cell(text)).join("")}</w:tr>`).join("") +
     `<w:tr>${cell("共同条件", '<w:gridSpan w:val="2"/><w:vMerge w:val="restart"/>')}${cell("室温")}${cell("记录值")}</w:tr>` +
     `<w:tr>${cell("", '<w:gridSpan w:val="2"/><w:vMerge/>')}${cell("100 Hz")}${cell("")}</w:tr></w:tbl>`;
-  const material = await extractDisclosureWritingMaterial({
+  const input = {
     fileName: "对照材料.docx",
     buffer: file(p("五、有益效果（示例数据，需替换为实测）") + table +
       p("六、技术关键点和欲保护点") + p("压制过程中控制界面压力。")),
-  });
+  };
+  const material = await extractDisclosureWritingMaterial(input);
   assert.equal(material.tables.length, 1);
+  assert.match(material.text, /五、有益效果[\s\S]*交底书附表-[\s\S]*六、技术关键点/);
+  assert.doesNotMatch(material.text, /180 Ω·cm²/);
+  const rawCell = material.sourceBlocks.find(block => block.text === "180 Ω·cm²");
+  assert.equal(rawCell.origin, "native_text");
+  assert.equal(rawCell.tableContext.column, 2);
+  assert.equal(rawCell.tableContext.row, 2);
+  const raw = await extractDisclosureMaterial(input);
+  assert.equal(raw, material.sourceBlocks.map(block => block.text).join("\n\n"));
+  assert.doesNotMatch(raw, /交底书附表-/);
   const state = initialState();
   state.sources = [{ id: "original", label: "对照材料.docx", ...material }];
   const restored = stateSchema.parse(JSON.parse(JSON.stringify(
@@ -138,6 +146,62 @@ test("原生表格工具生成的数据可恢复、显示和导出，保留行�
   const originalMetric = roundTrip.sourceBlocks.find(block => block.text === "180 Ω·cm²");
   assert.equal(originalMetric.tableContext.column, 2);
   assert.equal(originalMetric.tableContext.row, 2);
+});
+
+test("写作入口同时保留原生表格、前后正文和行内图示的描述及来源", async (t) => {
+  const visual = require("../../src/modules/disclosure/server/services/disclosure-parse/multimodal-parser.ts");
+  t.mock.method(visual, "recognizeDisclosurePage", async () => ({
+    blocks: [{ kind: "figure", text: "探头连接至控制模块" }],
+    unreadable: false,
+  }));
+  const table = `<w:tbl><w:tr>${cell("参数")}${cell("范围")}</w:tr><w:tr>${cell("温度")}${cell("10℃至25℃")}</w:tr></w:tbl>`;
+  const material = await extractDisclosureWritingMaterial({
+    fileName: "原生表格及图片.docx",
+    buffer: file(p("技术方案") + table + p("表后说明。") + `<w:p>${drawing()}</w:p>`, imageParts),
+  });
+  assert.equal(material.tables.length, 1);
+  assert.match(material.text, /技术方案[\s\S]*交底书附表-[\s\S]*表后说明。[\s\S]*非原文逐字转录[\s\S]*探头连接至控制模块/);
+  assert.equal(material.sourceBlocks.at(-1).origin, "vision_observation");
+  assert.match(material.sourceBlocks.at(-1).locator, /引用位置/);
+  assert.ok(material.sourceBlocks.find(block => block.text === "10℃至25℃").tableContext);
+});
+
+test("整页补充成功、部分成功或失败都保留原生表格，匹配的表格转录不重复导入", async (t) => {
+  const visual = require("../../src/modules/disclosure/server/services/disclosure-parse/multimodal-parser.ts");
+  const table = `<w:tbl><w:tr>${cell("参数")}${cell("范围")}</w:tr><w:tr>${cell("温度")}${cell("10℃至25℃")}</w:tr></w:tbl>`;
+  const input = {
+    fileName: "含浮动图形.docx",
+    buffer: file(p("技术方案") + table + p("表后说明。") + `<w:p>${drawing("", "anchor")}</w:p>`, imageParts),
+  };
+  let transcribedRow = "|温度|10℃至25℃|";
+  const pages = t.mock.method(visual, "extractMultimodalDisclosure", async () => {
+    const sourceBlocks = [
+      { id: "native", page: 1, origin: "native_text", locator: "第1页", text: "技术方案\n参数 范围\n温度 10℃至25℃\n表后说明。\n浮动框补充内容" },
+      { id: "table", page: 1, origin: "vision_transcription", locator: "第1页表格转录", text: "|参数|范围|\n|---|---|\n" + transcribedRow },
+      { id: "image", page: 1, origin: "vision_observation", locator: "第1页附图识别", text: "【附图描述】控制器与阀门连接" },
+    ];
+    return {
+      text: sourceBlocks.map(block => block.text).join("\n\n"),
+      sourceBlocks, warnings: pages.mock.callCount() ? ["第2页读取失败"] : [], totalPages: 2,
+    };
+  });
+  for (const count of [0, 1]) {
+    const material = await extractDisclosureWritingMaterial(input);
+    assert.equal(material.warnings.length, count);
+    assert.equal(material.tables.length, 1);
+    assert.doesNotMatch(material.text, /10℃至25℃/);
+    assert.match(material.text, /技术方案[\s\S]*交底书附表-[\s\S]*表后说明。[\s\S]*浮动框补充内容[\s\S]*控制器与阀门连接/);
+    assert.equal(material.sourceBlocks.at(-1).locator, "第1页附图识别");
+    assert.ok(material.sourceBlocks.some(block => block.locator === "第1页表格转录"));
+  }
+  transcribedRow = "|温度1|0℃至25℃|";
+  const different = await extractDisclosureWritingMaterial(input);
+  assert.equal(different.tables.length, 2, "内容拼接后相同但列不同的表格必须保留");
+  pages.mock.mockImplementation(async () => { throw new Error("模拟转换失败"); });
+  const partial = await extractDisclosureWritingMaterial(input);
+  assert.equal(partial.tables.length, 1);
+  assert.match(partial.text, /交底书附表-[\s\S]*表后说明/);
+  assert.match(partial.warnings.join(""), /未完成补充识别/);
 });
 
 test("仅在可确定完整行列的情况下转换制表符分隔的数据表", () => {

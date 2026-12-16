@@ -32,8 +32,13 @@ const source = ts.createSourceFile(
 );
 function workspace(saved = true) {
   const state = {
-    workspaceBusy: false,
-    workspaceRunning: false,
+    AbortSignal,
+    isLoading: false,
+    searchActivity: null,
+    disclosureBusy: false,
+    reportBusy: false,
+    analysisBusy: false,
+    formulaBusy: false,
     approval: null,
     startingNewChat: { current: false },
     disclosureOpen: false,
@@ -60,6 +65,10 @@ function workspace(saved = true) {
   const visit = (node) => {
     if (ts.isVariableDeclaration(node) && node.initializer) {
       const name = node.name.getText(source);
+      if (name === "workspaceRunning" || name === "workspaceBusy") {
+        const evaluate = vm.runInContext(`() => (${node.initializer.getText(source)})`, context);
+        Object.defineProperty(state, name, { get: evaluate });
+      }
       if (
         [
           "switchChatMode",
@@ -149,7 +158,7 @@ test("从检索报告新建交底书、解析和问答时，进入所选工具�
 });
 
 test("保存交底书失败、任务执行或历史加载中不会被新建任务替换", async () => {
-  for (const condition of [{}, { workspaceBusy: true }, { loadingConversation: "reading" }]) {
+  for (const condition of [{}, { isLoading: true }, { loadingConversation: "reading" }]) {
     const s = workspace(false);
     await s.openDisclosure("keep-draft");
     Object.assign(s, condition);
@@ -303,7 +312,6 @@ test("检索待确认时允许返回问答，保存待确认策略且不带入�
   s.mode = "search";
   s.conversationId = "search-id";
   s.approval = pending;
-  s.workspaceBusy = true;
   s.chatSessions.current.qa = { conversationId: "qa-id", messages: [{ content: "已有问答" }], results: [] };
   s.switchChatMode("qa");
   assert.equal(s.mode, "qa");
@@ -316,8 +324,29 @@ test("检索待确认时允许返回问答，保存待确认策略且不带入�
   assert.equal(s.approval, pending);
 });
 
+test("从详情恢复待确认检索后可连续切换历史，其他会话不继承待确认条件", async () => {
+  const s = workspace();
+  const pending = { runId: "run", toolCallId: "tool", strategy: { keywords: ["电池散热"] } };
+  s.loadingConversation = "search";
+  s.fetch = async url => ({ ok: true, json: async () => ({
+    conversation: url.endsWith("/search") ? { type: "search", pendingApproval: pending } : { type: "qa" },
+    messages: [],
+  }) });
+  await s.handleSelectConversation("search");
+  assert.equal(s.approval, pending);
+  assert.equal(s.workspaceBusy, false);
+  s.openReport("completed");
+  assert.equal(s.selectedReportConversationId, "completed");
+  await s.handleSelectConversation("qa");
+  assert.equal(s.reportOpen, false);
+  assert.equal(s.approval, null);
+  assert.equal(s.conversationId, "qa");
+  await s.handleSelectConversation("search");
+  assert.equal(s.approval, pending);
+});
+
 test("执行任务或恢复历史时仍禁止切换，不覆盖流响应所属会话", () => {
-  for (const blocked of [{ workspaceRunning: true }, { loadingConversation: "search-id" }]) {
+  for (const blocked of [{ isLoading: true }, { searchActivity: "grouping" }, { loadingConversation: "search-id" }]) {
     const s = workspace();
     Object.assign(s, { mode: "search", conversationId: "search-id", ...blocked });
     s.switchChatMode("qa");

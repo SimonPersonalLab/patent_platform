@@ -117,7 +117,7 @@ export function ChatInput({
 
   return (
     <div
-      className={`studio-composer mx-auto w-full max-w-3xl shrink-0 px-4 pb-4 sm:pb-6 ${className}`}
+      className={`studio-composer shrink-0 pb-4 sm:pb-6 ${guidedMode ? "mx-auto w-full max-w-3xl px-4" : "studio-chat-column"} ${className}`}
       data-chat-composer={mode}
     >
       <div

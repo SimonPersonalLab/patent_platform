@@ -3,6 +3,7 @@ import { DOMParser } from "@xmldom/xmldom";
 import { posix } from "node:path";
 import type { ParsedDisclosure } from "@/modules/disclosure/contracts/parsed";
 import type { DisclosureTable } from "@/modules/disclosure/contracts";
+import { disclosureTableCaption } from "@/modules/disclosure/domain/disclosure-tables";
 
 type SourceBlock = NonNullable<ParsedDisclosure["sourceBlocks"]>[number];
 type CellContext = NonNullable<SourceBlock["tableContext"]>;
@@ -10,6 +11,7 @@ type TableCell = DisclosureTable["rows"][number]["cells"][number];
 type TableParagraph = TableCell["paragraphs"][number];
 type TableRun = TableParagraph["runs"][number];
 type TableFormatting = Pick<DisclosureTable, "columns" | "borders"> & {
+  isDisclosureTable?: boolean;
   rows: Array<Pick<DisclosureTable["rows"][number], "header" | "height">>;
 };
 const W = [
@@ -482,6 +484,7 @@ export function readDocxStructure(buffer: Buffer, preserveTableFormatting = fals
     const grid = child(node, "tblGrid");
     if (preserveTableFormatting) {
       tableFormatting.set(tableId, {
+        isDisclosureTable: attr(child(tblPr, "tblCaption")) === disclosureTableCaption,
         columns: grid ? children(grid).filter(item => word(item, "gridCol"))
           .map(item => positive(attr(item, "w"), 100000) ?? 0) : undefined,
         borders: readBorders([tblPr, ...baseStyles.map(style => child(style, "tblPr"))], "tblBorders"),

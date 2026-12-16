@@ -19,6 +19,8 @@ export function planDisclosureTools(command: DisclosureCommand): {
       "restore",
       "image",
       "remove-image",
+      "paste-table",
+      "remove-table",
       "search-patents",
       "analyze-patents",
     ].includes(command.action)

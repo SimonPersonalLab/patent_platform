@@ -3,17 +3,22 @@ const assert = require("node:assert/strict");
 const { randomUUID } = require("node:crypto");
 const { chromium } = require("playwright");
 require("../helpers/register.cjs");
-const { initialState } = require("../../src/modules/disclosure/contracts.ts");
+const { initialState, commandSchema } = require("../../src/modules/disclosure/contracts.ts");
+const { updatePastedTables } = require("../../src/modules/disclosure/domain/pasted-tables.ts");
 const { saveDisclosureWritingStep } = require("../../src/modules/disclosure/domain/writing-flow.ts");
 
+const png = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRZkAAAAASUVORK5CYII=",
+  "base64",
+);
 const button = (scope, name) => scope.getByRole("button", { name, exact: true });
 
-test("交底书附件提取范围与编辑锁定", async t => {
+test("交底书术语、单图检查和附件提取反馈", async t => {
   const browser = await chromium.launch();
   t.after(() => browser.close());
 
   // 每个场景从独立的已保存任务进入，所有接口都只使用内存中的模拟数据。
-  async function open(t, step, { material } = {}) {
+  async function open(t, step, { setup, command, material, beforeSave } = {}) {
     const page = await browser.newPage({
       baseURL: process.env.REPORT_TEST_BASE_URL || "http://localhost:3000",
       reducedMotion: "reduce",
@@ -32,6 +37,7 @@ test("交底书附件提取范围与编辑锁定", async t => {
       technicalField: "热管理", techBackground: "进出口温度差影响冷却效率。",
       technicalSolution: "温度传感器监测液冷回路的进出口温度，控制器根据温差调节循环泵的转速。",
     });
+    setup?.(state);
     const task = {
       id: randomUUID(), conversationId: randomUUID(), version: 1, state, status: "idle",
       updatedAt: new Date().toISOString(), error: null, pending: null, lastOperationId: null,
@@ -41,6 +47,7 @@ test("交底书附件提取范围与编辑锁定", async t => {
       const request = route.request();
       const path = new URL(request.url()).pathname;
       const method = request.method();
+      if (path.startsWith(endpoint + "/assets/")) return route.fulfill({ contentType: "image/png", body: png });
       if (path === endpoint + "/upload") {
         const materialJob = await material?.(method, task, request) ?? null;
         return route.fulfill({ json: { materialJob, ...(method === "POST" ? { task } : {}) } });
@@ -48,7 +55,12 @@ test("交底书附件提取范围与编辑锁定", async t => {
       if (path === endpoint && method === "POST") {
         const input = request.postDataJSON();
         if (input.action === "save-step") {
+          await beforeSave?.(input);
           task.state = saveDisclosureWritingStep(task.state, input);
+        }
+        else if (command) {
+          const error = await command(input, task.state);
+          if (error) return route.fulfill({ status: 503, json: { error } });
         } else errors.push(input.action);
         task.version++;
       }
@@ -59,6 +71,192 @@ test("交底书附件提取范围与编辑锁定", async t => {
     await page.goto("/disclosure?id=" + task.id);
     return page;
   }
+
+  await t.test("提取新术语、没有新增、服务失败均保留用户刚填写的释义", async t => {
+    const actions = [];
+    const start = Promise.withResolvers();
+    const page = await open(t, 2, {
+      setup: state => { state.keywords = [{ term: "液冷回路", definition: "旧释义" }]; },
+      command: async (input, state) => {
+        actions.push(input.action);
+        if (actions.length === 1) {
+          await start.promise;
+          state.keywords.push({ term: "温度传感器", definition: "" });
+        }
+        const reply = [
+          "新增 1 个术语，请核对并填写释义。",
+          "未找到新的技术术语或需要解释的英文缩写，可手动添加。",
+          "术语提取未完成，已保留已有术语和释义，请稍后重试。",
+        ][actions.length - 1];
+        if (!reply) return "术语服务暂不可用，请稍后重试。";
+        state.messages.push({ id: randomUUID(), role: "assistant", text: reply });
+      },
+    });
+    const editor = page.getByRole("region", { name: "关键术语释义" });
+    const extract = button(editor, "提取术语");
+    const meaning = editor.getByLabel("释义 1", { exact: true });
+    const updated = "供冷却液循环流动的封闭管路";
+    await meaning.fill(updated);
+    await extract.click();
+    await editor.getByRole("status").filter({ hasText: "正在从技术方案中提取术语" }).waitFor();
+    assert.ok(await button(editor, "正在提取…").isDisabled());
+    start.resolve();
+    await editor.getByRole("status").filter({ hasText: "新增 1 个术语" }).waitFor();
+    assert.equal(await editor.getByLabel("术语 2", { exact: true }).inputValue(), "温度传感器");
+    assert.equal(await editor.getByLabel("释义 2", { exact: true }).inputValue(), "");
+    for (const text of ["未找到新的技术术语", "术语提取未完成"]) {
+      await extract.click();
+      await editor.getByRole("status").filter({ hasText: text }).waitFor();
+      assert.equal(await meaning.inputValue(), updated);
+      assert.equal(await editor.getByRole("textbox", { name: /^术语 / }).count(), 2);
+    }
+    await extract.click();
+    await page.getByText("术语服务暂不可用，请稍后重试。").first().waitFor();
+    assert.equal(await meaning.inputValue(), updated);
+    assert.ok(await extract.isEnabled());
+    assert.deepEqual(actions, Array(4).fill("explain-terms"));
+  });
+
+  await t.test("方案中粘贴 Word 和 Excel 表格，刷新后保留合并单元格，移除时不改变正文", async t => {
+    const actions = [];
+    const page = await open(t, 2, { command(input, state) {
+      actions.push(input.action);
+      updatePastedTables(state, commandSchema.parse(input));
+    } });
+    const field = page.getByRole("textbox", { name: "方案正文第1部分" });
+    const text = (await field.inputValue()) + "转速参数见附表。";
+    await field.fill(text);
+    const paste = async (plain, html) => {
+      const prevented = await field.evaluate((el, { plain, html }) => {
+        const data = new DataTransfer();
+        data.setData("text/plain", plain);
+        if (html) data.setData("text/html", html);
+        return !el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+      }, { plain, html });
+      assert.ok(prevented);
+    };
+    await paste("转速参数\n转速\t3200",
+      '<table><tr><th colspan="2">转速参数<script>throw Error("外部脚本")</script></th></tr><tr><td>转速</td><td>3200</td></tr></table>');
+    const merged = page.locator('td[colspan="2"]').filter({ hasText: "转速参数" });
+    await merged.waitFor();
+    assert.equal(await merged.innerText(), "转速参数");
+    await paste("工况\t温度\r\n常温\t25℃\r\n");
+    const second = page.getByRole("cell", { name: "25℃", exact: true });
+    await second.waitFor();
+    await page.reload();
+    await merged.waitFor();
+    await second.waitFor();
+    assert.equal(await field.inputValue(), text);
+    await button(page, "移除表格").first().click();
+    await merged.waitFor({ state: "detached" });
+    assert.ok(await second.isVisible());
+    assert.equal(await field.inputValue(), text);
+    assert.deepEqual(actions, ["paste-table", "paste-table", "remove-table"]);
+  });
+
+  await t.test("自动保存未返回时撤回文字并粘贴附表，保留最新正文并保护尚未保存的表格", async t => {
+    const saving = Promise.withResolvers(), resume = Promise.withResolvers();
+    const posting = Promise.withResolvers(), commit = Promise.withResolvers();
+    const page = await open(t, 1, {
+      beforeSave: async () => {
+        saving.resolve();
+        await resume.promise;
+      },
+      command: async (input, state) => {
+        posting.resolve(state.sections.techBackground);
+        await commit.promise;
+        updatePastedTables(state, commandSchema.parse(input));
+      },
+    });
+    const field = page.locator("#section-techBackground");
+    const original = await field.inputValue();
+    await field.fill(original + "待撤回。");
+    await saving.promise;
+    await field.fill(original);
+    await field.evaluate(el => {
+      const data = new DataTransfer();
+      data.setData("text/plain", "工况\t流量\n常温\t20 L/min");
+      el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    });
+    resume.resolve();
+    const postedText = await posting.promise;
+    const protectedBeforeSave = await page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+    commit.resolve();
+    await page.getByRole("cell", { name: "20 L/min", exact: true }).waitFor();
+    assert.equal(postedText, original);
+    assert.ok(protectedBeforeSave);
+    assert.equal(await field.inputValue(), original);
+    assert.ok(await page.evaluate(() => window.dispatchEvent(new Event("beforeunload", { cancelable: true }))));
+  });
+
+  await t.test("问题、原文及修改建议保留在编辑区，支持折叠并提示过期结果", async t => {
+    const page = await open(t, 2, { setup(state) {
+      state.sources.push({ id: "manual", label: "用户编辑：technicalSolution", text: state.sections.technicalSolution });
+      const message = "方案问题检测：实现细节缺失：没有说明调整转速的条件。　如何修改：请补充温差阈值及调速范围。　相关原文：“根据温差调节循环泵的转速”";
+      state.issues = [{ section: "technicalSolution", severity: "warning", message }];
+      state.problemDetection = { sections: { ...state.sections, technicalSolution: "旧文稿" }, issues: state.issues };
+    } });
+    const panel = page.getByRole("region", { name: "方案问题检测" });
+    const quote = panel.getByRole("blockquote", { name: "相关原文" });
+    await panel.getByText(/技术方案已修改/).waitFor();
+    await panel.getByRole("heading", { name: "实现细节缺失" }).waitFor();
+    assert.match(await quote.innerText(), /根据温差调节循环泵/);
+    await panel.getByText(/请补充温差阈值/).waitFor();
+    await panel.locator("summary").click();
+    assert.ok(await quote.isHidden());
+    await panel.locator("summary").click();
+    await page.setViewportSize({ width: 375, height: 780 });
+    await quote.waitFor();
+    assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
+  });
+
+  await t.test("仅重试超时的图片，其他附图的检测结果保持不变", async t => {
+    const failedId = randomUUID();
+    const calls = [];
+    const retry = Promise.withResolvers();
+    const page = await open(t, 2, {
+      setup: state => {
+        state.images = ["原理图", "循环泵结构图"].map((caption, index) => {
+          const status = index === 0 ? "passed" : "failed";
+          const reason = index === 0 ? "原理图与描述一致。" : "图片检测超时，原图已保留，请稍后重试。";
+          return {
+            id: index === 0 ? randomUUID() : failedId, name: caption + ".png", caption,
+            textOffset: state.sections.technicalSolution.length, detection: status, reason,
+            review: { status, summary: reason, detectedLabels: [], issues: [] },
+          };
+        });
+      },
+      command: async (input, state) => {
+        calls.push([input.action, input.imageId]);
+        await retry.promise;
+        const image = state.images.find(item => item.id === input.imageId);
+        if (!image) return "没有找到指定图片";
+        image.detection = "passed";
+        image.reason = "结构图格式符合要求。";
+        image.review = { status: "passed", summary: "循环泵位置与正文一致。", detectedLabels: [], issues: [] };
+      },
+    });
+    const figure = name => page.locator("figure").filter({ has: page.getByRole("img", { name, exact: true }) });
+    const first = figure("原理图");
+    const second = figure("循环泵结构图");
+    await second.getByText(/图片检测超时/).waitFor();
+    await button(second, "重试此图").click();
+    await second.getByText(/正在检测图片/).waitFor();
+    assert.equal(await first.getByRole("status").innerText(), "图片检测通过");
+    retry.resolve();
+    await second.getByText("循环泵位置与正文一致。").waitFor();
+    assert.equal(await second.getByRole("status").innerText(), "图片检测通过");
+    assert.equal(await second.getByText(/图片检测超时/).count(), 0);
+    assert.ok(await first.getByText("原理图与描述一致。").isVisible());
+    assert.deepEqual(calls, [["check-images", failedId]]);
+  });
+
+  await t.test("技术背景通过上传图片打开图片选择器", async t => {
+    const page = await open(t, 1);
+    const chooser = page.waitForEvent("filechooser");
+    await button(page, "上传图片").click();
+    assert.equal(await (await chooser).element().getAttribute("accept"), ".png,.jpg,.jpeg");
+  });
 
   await t.test("上传材料先选范围，只锁定勾选项，上传和提取期间的其他编辑均保留", async t => {
     const posted = Promise.withResolvers();

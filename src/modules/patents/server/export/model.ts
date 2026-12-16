@@ -2,6 +2,7 @@ import {
   parsePatentDisplayText,
   type PatentDisplayPart,
 } from "../../domain/patent-display-text";
+import { formatPublicationNumber } from "../../domain/patent-number";
 
 export type ExportImage = {
   fileName?: string | null;
@@ -168,8 +169,7 @@ export function plainPatentText(value: string): string {
 }
 
 export function documentNumber(country: string, number: string, kind: string) {
-  const compact = number.replace(/\s/g, "");
-  return `${/^[A-Z]{2}/i.test(compact) ? "" : country}${compact}${kind && !compact.endsWith(kind) ? kind : ""}`;
+  return formatPublicationNumber({ country, docNumber: number, kind });
 }
 
 export function publicationType(kind: string) {

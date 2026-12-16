@@ -7,6 +7,7 @@ import {
 } from "./client";
 import { getPatentSearchConfig, type PatentSearchConfig } from "./config";
 import { filtersFor, lexicalQuery, searchSort, sourceFields } from "../../domain/query";
+import { independentFormulaGroups } from "../../domain/formula-groups";
 import {
   searchPatentVectors,
   type VectorResult,
@@ -40,11 +41,19 @@ export function fusePatentRanks(lists: string[][], constant = 60) {
 export function toPatent(
   hit: Hit,
   sources: Array<"keyword" | "semantic">,
+  routeNames?: ReadonlyMap<string, string>,
 ): PatentSearchResult {
   const value = hit._source;
+  const retrievalRouteIds: string[] = [];
+  if (routeNames && Array.isArray(hit.matched_queries)) {
+    const matched = new Set(hit.matched_queries);
+    for (const [name, routeId] of routeNames)
+      if (matched.has(name)) retrievalRouteIds.push(routeId);
+  }
   return {
     id: idOf(hit),
     docNumber: String(value.doc_number || ""),
+    country: String(value.country || ""),
     kind: String(value.kind || ""),
     title: String(value.title || ""),
     abstract: String(value.abstract || ""),
@@ -55,6 +64,7 @@ export function toPatent(
       : String(value.applicant || ""),
     ipcCodes: Array.isArray(value.ipc_codes) ? value.ipc_codes.map(String) : [],
     matchSources: sources,
+    ...(retrievalRouteIds.length ? { retrievalRouteIds } : {}),
     ...(hit.highlight ? { matchedSnippets: hit.highlight } : {}),
   };
 }
@@ -62,8 +72,27 @@ export function toPatent(
 interface Dependencies {
   request?: SearchRequest;
   lexicalQueryOverride?: Json;
+  /** 仅解析本次查询注册的名称，排除 lexical 等内部标记。 */
+  routeNames?: ReadonlyMap<string, string>;
   embed?: (text: string) => Promise<number[]>;
   readinessCache?: VectorReadinessCache;
+}
+
+function tracedFormulaQuery(params: PatentSearchParams) {
+  if (!params.traceFormulaGroups || !params.formula) return;
+  const groups = independentFormulaGroups(params.formula);
+  if (groups.length < 2) return;
+  const routeNames = new Map<string, string>();
+  const clauses = groups.map<Json>((formula, index) => {
+    const name = `formula-group:${index}`;
+    routeNames.set(name, name);
+    return { bool: { must: [lexicalQuery({ ...params, formula })], _name: name } };
+  });
+  // 按原解析器的左结合顺序取并集。每组参与打分一次，不另加用于归因的 should 条件。
+  const query = clauses.reduce((left, right) => ({
+    bool: { should: [left, right], minimum_should_match: 1 },
+  }));
+  return { query, routeNames };
 }
 
 export async function searchOpenSearchPatents(
@@ -87,7 +116,9 @@ export async function searchOpenSearchPatents(
     Math.min(params.timeoutMs || config.timeoutMs, config.timeoutMs),
   );
   const request = dependencies.request || createSearchRequest(config, deadline);
-  const query = dependencies.lexicalQueryOverride ?? lexicalQuery(params);
+  const traced = dependencies.lexicalQueryOverride ? undefined : tracedFormulaQuery(params);
+  const query = dependencies.lexicalQueryOverride ?? traced?.query ?? lexicalQuery(params);
+  const routeNames = traced?.routeNames ?? dependencies.routeNames;
   const filters = filtersFor(params);
   const index = config.textIndex;
   const warnings: string[] = [];
@@ -245,6 +276,7 @@ export async function searchOpenSearchPatents(
                 "semantic",
               ]
             : ["keyword"],
+          routeNames,
         ),
       ),
       retrieval: {
@@ -313,7 +345,7 @@ export async function searchOpenSearchPatents(
         toPatent(byId.get(id)!, [
           ...(keywordSet.has(id) ? ["keyword" as const] : []),
           ...(semanticSet.has(id) ? ["semantic" as const] : []),
-        ]),
+        ], routeNames),
       ),
     retrieval: {
       backend: "opensearch",

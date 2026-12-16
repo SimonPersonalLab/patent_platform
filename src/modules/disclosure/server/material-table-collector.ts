@@ -12,7 +12,9 @@ export function createMaterialTableCollector() {
     explicitHeader?: boolean,
     formatting?: MaterialTableFormatting,
   ): string | undefined {
-    const table = identifyMaterialTable(sourceRows, explicitHeader);
+    const table = formatting?.isDisclosureTable
+      ? { hasHeaders: !!explicitHeader, introduction: "" }
+      : identifyMaterialTable(sourceRows, explicitHeader);
     if (!table) return;
     const coveredUntil = new Map<number, number>();
     const rows: DisclosureTable["rows"] = [];
@@ -20,7 +22,7 @@ export function createMaterialTableCollector() {
       const cells: DisclosureTable["rows"][number]["cells"] = [];
       for (const sourceCell of sourceRow) {
         const { column, columnSpan = 1, rowSpan = 1 } = sourceCell;
-        const text = stripMaterialTableRemark(sourceCell.text);
+        const text = formatting?.isDisclosureTable ? sourceCell.text.trim() : stripMaterialTableRemark(sourceCell.text);
         if ((coveredUntil.get(column) ?? 0) > rowIndex) {
           if (text) return;
           continue;

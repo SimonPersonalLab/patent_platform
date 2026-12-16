@@ -4,6 +4,7 @@ import { targetCategoryEditsSchema } from "./manual-target-categories";
 import { reportWorkflowContextSchema } from "../contracts";
 import { retrievalPlanSchema } from "../../patent-search/contracts/retrieval";
 import { searchStrategyFieldsSchema } from "../../patent-search/contracts/agent";
+import { resultFilterSchema } from "./result-sources";
 
 // 草稿允许空值和未完成的输入。检索结果、证据和自动评估始终由服务端任务提供。
 const strategy = searchStrategyFieldsSchema.extend({
@@ -39,7 +40,7 @@ export const workspaceDraftSchema = z.object({
   search: z.object({
     id, view: z.enum(searchViews), grouped: z.boolean().optional(), query: strategy.nullable(),
     selection: z.array(z.string()).max(10), page: z.number().int().positive(),
-    filter: z.string().max(2000), onlySelected: z.boolean(),
+    filter: z.string().max(2000), onlySelected: z.boolean(), resultFilter: resultFilterSchema.optional(),
   }),
   report: z.object({
     id, checkpoint: z.string().max(320).optional(), view: reportViewSchema,
@@ -56,7 +57,7 @@ export const workspaceDraftSchema = z.object({
 });
 export type WorkspaceDraft = z.infer<typeof workspaceDraftSchema>;
 export type ReportView = WorkspaceDraft["report"]["view"];
-export type ResultView = Pick<WorkspaceDraft["search"], "page" | "filter" | "onlySelected">;
+export type ResultView = Pick<WorkspaceDraft["search"], "page" | "filter" | "onlySelected" | "resultFilter">;
 export const initialResults: ResultView = { page: 1, filter: "", onlySelected: false };
 export function checkpoint(task: { id: string; workflowRunId: string; currentStage: string; status: string }) {
   return [task.id, task.workflowRunId, task.currentStage, task.status].join("/");

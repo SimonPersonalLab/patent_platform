@@ -2,6 +2,7 @@
 
 import type { ReportData } from "@/modules/report/contracts/export";
 import { formatEvaluationSummary } from "@/modules/report/domain/evaluation-summary";
+import { reportBodyParagraphs } from "@/modules/report/domain/report-body";
 import { formatReportReference } from "@/modules/report/domain/report-reference-format";
 import { Label } from "@/shared/ui/label";
 import { SectionNavigation, SectionNavigationButton } from "@/shared/ui/section-navigation";
@@ -14,6 +15,16 @@ import {
   TableHeader,
   TableRow,
 } from "@/shared/ui/table";
+
+function ReportBody({ text }: { text: string }) {
+  return (
+    <div className="space-y-[0.5lh] whitespace-pre-wrap break-words">
+      {reportBodyParagraphs(text).map((line, index) => (
+        <p key={index} className={line.indent ? "indent-[2em] text-justify" : "text-left"}>{line.text}</p>
+      ))}
+    </div>
+  );
+}
 
 export function ReportPreview({
   data,
@@ -89,8 +100,8 @@ export function ReportPreview({
                           {index === 1 ? item.title : line}
                         </p>)}
                       </TableCell>
-                      <TableCell className="col-span-2 space-y-2 whitespace-pre-wrap break-words bg-card p-0 pt-2 align-top leading-6 text-foreground">
-                        {comparison.map(text => <p key={text}>{text}</p>)}
+                      <TableCell className="col-span-2 whitespace-normal bg-card p-0 pt-2 align-top leading-6 text-foreground">
+                        <ReportBody text={comparison.join("\n")} />
                       </TableCell>
                     </TableRow>
                   );
@@ -122,7 +133,7 @@ export function ReportPreview({
             <Textarea
               id="final-report-conclusion"
               disabled={disabled}
-              className="min-h-40 resize-y p-4 leading-7"
+              className="min-h-40 resize-y p-4 text-justify leading-7"
               maxLength={20_000}
               value={data.conclusion}
               onChange={(event) => onConclusionChange(event.target.value)}
@@ -131,9 +142,9 @@ export function ReportPreview({
         ) : (
           <>
             <h3 className="font-semibold">结论与建议</h3>
-            <p className="whitespace-pre-wrap break-words text-sm leading-7">
-              {data.conclusion}
-            </p>
+            <div className="text-sm leading-7">
+              <ReportBody text={data.conclusion} />
+            </div>
           </>
         )}
       </section>

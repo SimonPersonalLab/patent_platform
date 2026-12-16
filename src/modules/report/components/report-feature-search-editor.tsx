@@ -2,25 +2,32 @@
 
 import { AlertMessage } from "@/shared/ui/alert";
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, GitBranch, Layers3, FileText } from "lucide-react";
+import { Check, ChevronDown, GitBranch, Layers3, FileText, RotateCcw } from "lucide-react";
 import { queryFeatures } from "../domain/feature-query-scope";
 import { featureWarnings } from "../domain/feature-warnings";
 import { buildFeatureTree, formatFeatureReferences } from "../domain/feature-tree";
 import type { RetrievalPlan } from "@/modules/patent-search/contracts/retrieval";
 import { normalizeKeywordGroups } from "@/modules/patent-search/domain/formula-builder";
-import { addReportIpc, toggleReportExpansion, reportFeatureFormula, applyReportFormula, readReportFormula, reportKeywordLimit, reportSearchMode, setReportSearchMode } from "../domain/report-keyword-formula";
+import {
+  addedReportKeywords, addReportIpc, addReportKeywords, applyReportFormula, readReportFormula,
+  rememberReportTerms, removeReportTerm, removeReportTerms, reportFeatureFormula, reportKeywordGroups,
+  reportKeywordLimit, reportSearchMode, resetReportTerms, setReportSearchMode, toggleReportExpansion,
+} from "../domain/report-keyword-formula";
 import { ReportFeatureFormulaEditor } from "./report-feature-formula-editor";
 import { ReportFeatureEvidence } from "./report-feature-evidence";
 import { parsePatentFormula } from "@/modules/patent-search/domain/formula";
-import { keywordInputSchema } from "../domain/keyword-input";
+import { AddTermPopover, RemovalChoice } from "./report-term-controls";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/shared/ui/dialog";
 import { Textarea } from "@/shared/ui/textarea";
 
 import { IpcCodeBadge, useIpcMeanings } from "@/modules/patent-search/components/ipc-code-editor";
+import type { WordEvidence } from "@/modules/patent-search/server/services/keyword-recommendation/evidence";
+import { KeywordEvidence } from "@/modules/patent-search/components/keyword-evidence";
+import { IpcRecommendationRows, RecommendationEvidence } from "@/modules/patent-search/components/ipc-recommendations";
 import { Button } from "@/shared/ui/button";
 
-const expansionLabels = { SYNONYM: "同义词", COORDINATE: "同位词", BROADER: "上位词", NARROWER: "下位词" } as const;
-type Expansion = { term: string; relation: keyof typeof expansionLabels };
+const expansionLabels = { SYNONYM: "同义词", COORDINATE: "同位词", BROADER: "上位词", NARROWER: "下位词", RELATED: "关联词", ENGLISH: "英文词", ABBREVIATION: "缩写" } as const;
+type Expansion = { term: string; relation: keyof typeof expansionLabels; evidence?: WordEvidence };
 
 export function isFeatureRouteReady(route: RetrievalPlan["routes"][number], features: RetrievalPlan["features"]) {
   const keywordLimit = reportKeywordLimit(route);
@@ -50,23 +57,42 @@ function FeatureQuery({ route, feature, structured, units = [], displayId = "待
   view?: "feature" | "query" | "both";
 }) {
   const backup = useRef(route);
-  const [adding, setAdding] = useState<"keyword" | "ipc" | null>(null);
-  const [newEntry, setNewEntry] = useState("");
   const [message, setMessage] = useState<{ tone: "error" | "success"; text: string } | null>(null);
   const [formulaEditing, setFormulaEditing] = useState(false);
+  const removeTrigger = useRef<HTMLButtonElement>(null);
+  const [removal, setRemoval] = useState<{ keywords: string[]; ipcCodes: string[] } | null>(null);
+  const selectedCount = removal ? removal.keywords.length + removal.ipcCodes.length : 0;
+  const controlsDisabled = disabled || formulaEditing || !!removal;
+  const changeTerms = (next: typeof route) => {
+    onRoute(rememberReportTerms(route, next));
+    setMessage(null);
+  };
+  const editTerms = (update: () => typeof route) => {
+    try { changeTerms(update()); }
+    catch (error) {
+      setMessage({ tone: "error", text: error instanceof Error ? error.message : "无法更新检索条件" });
+    }
+  };
+  const [separateTerms, setSeparateTerms] = useState<string[]>([]);
   const expansionRequest = useRef<AbortController | null>(null);
   const expansionCache = useRef(new Map<string, Expansion[]>());
   const [expansion, setExpansion] = useState<{ index: number; sourceTerm: string; candidates?: Expansion[]; error?: string } | null>(null);
-  useEffect(() => () => expansionRequest.current?.abort(), []);
-  const groups = normalizeKeywordGroups(route.keywords, route.keywordGroups || route.keywordQuery?.groups);
+  useEffect(() => {
+    expansionCache.current.clear();
+    setExpansion(null);
+    return () => expansionRequest.current?.abort();
+  }, [feature.text]);
+  const groups = normalizeKeywordGroups(route.keywords, reportKeywordGroups(route));
   const keywordLimit = reportKeywordLimit(route);
-  const requestExpansion = async (index: number, retry = false) => {
+  const requestExpansion = async (index: number, sourceTerm: string, retry = false) => {
     expansionRequest.current?.abort();
-    if (!retry && expansion?.index === index) { setExpansion(null); return; }
+    if (!retry && expansion?.sourceTerm === sourceTerm) { setExpansion(null); return; }
     const keywords = groups[index]?.keywords;
     if (!keywords?.length) return;
-    const selection = { index, sourceTerm: keywords[0] };
-    const cached = expansionCache.current.get(selection.sourceTerm);
+    const selection = { index, sourceTerm };
+    // 已选候选会进入当前 OR 组。重开时沿用原列表，保证能再次点击撤销。
+    const cacheKey = JSON.stringify([feature.text, sourceTerm]);
+    const cached = expansionCache.current.get(cacheKey);
     if (!retry && cached) { setExpansion({ ...selection, candidates: cached }); return; }
     const controller = new AbortController();
     expansionRequest.current = controller;
@@ -80,7 +106,7 @@ function FeatureQuery({ route, feature, structured, units = [], displayId = "待
       if (!response.ok) throw new Error(payload.error || "拓展词生成失败，请重试。");
       if (!controller.signal.aborted) {
         const candidates = (payload.candidates as Expansion[]).filter(item => !keywords.includes(item.term));
-        expansionCache.current.set(selection.sourceTerm, candidates);
+        expansionCache.current.set(cacheKey, candidates);
         setExpansion({ ...selection, candidates });
       }
     } catch (error) {
@@ -97,54 +123,73 @@ function FeatureQuery({ route, feature, structured, units = [], displayId = "待
   ].map(citation => [citationKey(citation), citation])).values()];
   const formula = reportFeatureFormula(route);
   const searchMode = reportSearchMode(route);
-  const toggleInput = (kind: "keyword" | "ipc" | null) => {
-    setAdding(adding === kind ? null : kind);
-    setNewEntry("");
+  const closeExpansion = () => {
+    expansionRequest.current?.abort();
+    setExpansion(null);
+  };
+  const reset = () => {
+    closeExpansion();
+    expansionCache.current.clear();
     setMessage(null);
+    onRoute(resetReportTerms(route));
   };
-  const confirmAddition = () => {
-    if (adding === "ipc") {
-      try {
-        onRoute(addReportIpc(route, newEntry));
-        toggleInput(null);
-      } catch (error) {
-        setMessage({ tone: "error", text: error instanceof Error ? error.message : "无法添加 IPC 分类号" });
-      }
-      return;
-    }
-    const parsed = keywordInputSchema.safeParse(newEntry);
-    if (!parsed.success) return setMessage({ tone: "error", text: parsed.error.issues[0].message });
-    const additions = parsed.data.filter(word => !route.keywords.some(term => term.toLowerCase() === word.toLowerCase()));
-    if (!additions.length) return setMessage({ tone: "error", text: "关键词已存在" });
-    const keywords = [...route.keywords, ...additions];
-    if (keywords.length > keywordLimit) return setMessage({ tone: "error", text: `最多保留 ${keywordLimit} 个关键词` });
+  const toggleRemoval = (field: "keywords" | "ipcCodes", value: string) => {
+    setRemoval(current => {
+      if (!current) return null;
+      const items = current[field];
+      return { ...current, [field]: items.includes(value) ? items.filter(item => item !== value) : [...items, value] };
+    });
+  };
+  const endRemoval = () => {
+    setRemoval(null);
+    requestAnimationFrame(() => removeTrigger.current?.focus({ preventScroll: true }));
+  };
+  const confirmRemoval = () => {
+    if (!removal || !selectedCount || disabled) return;
     try {
-      const active = searchMode === "ipc" ? setReportSearchMode(route, "keywords_ipc") : route;
-      const next = { ...active, keywords, keywordGroups: normalizeKeywordGroups(keywords, groups),
-        keywordQuery: undefined, keywordStatus: "ready" as const, queryStatus: "pending_validation" as const };
-      if (active.formulaMode === "manual" && active.formula) {
-        const terms = additions.map(word => JSON.stringify(word)).join(" AND ");
-        onRoute({ ...applyReportFormula(active, `(${active.formula}) AND ${terms}`), keywordGroups: next.keywordGroups });
-      } else {
-        onRoute({ ...next, formula: reportFeatureFormula(next) });
-      }
-      toggleInput(null);
+      changeTerms(removeReportTerms(route, removal));
+      endRemoval();
     } catch (error) {
-      setMessage({ tone: "error", text: error instanceof Error ? error.message : "无法添加关键词" });
+      setMessage({ tone: "error", text: error instanceof Error ? error.message : "无法移除所选条件" });
     }
   };
-  const editor = <section id={view === "both" ? `feature-query-${route.id}` : undefined} className={view === "feature" ? "space-y-5" : view === "query" ? "min-w-0 space-y-4 border-t pt-3" : "min-w-0 space-y-3 rounded-xl border p-4"} aria-label={`${displayId} 技术特征检索`}>
+  const addedKeywords = formulaEditing || view === "feature" ? [] : addedReportKeywords(route);
+  const editor = <section onKeyDown={event => {
+    if (removal && event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      endRemoval();
+    }
+  }} id={view === "both" ? `feature-query-${route.id}` : undefined} className={view === "feature" ? "space-y-5" : view === "query" ? "min-w-0 space-y-4 border-t pt-3" : "min-w-0 space-y-3 rounded-xl border p-4"} aria-label={`${displayId} 技术特征检索`}>
     <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-medium text-muted-foreground">{displayId} {view === "query" ? "关键词与检索式" : structured?.hierarchyLevel === "L1" ? "一级技术特征" : structured?.hierarchyLevel === "L2" ? "二级技术特征" : "技术特征（层级待核对）"}{searchMode !== "ipc" && (!route.keywords.length || route.keywordStatus === "needs_confirmation") && view !== "feature" && <span className="ml-2 text-sm font-normal text-amber-700">{route.keywords.length ? "请确认原文候选词" : "待补充关键词"}</span>}</h3>
-    {view === "query" && <div className="ml-auto flex items-center gap-1 max-sm:[&_button]:px-1 max-sm:[&_button]:text-xs">
-      <Button type="button" size="sm" variant="ghost" className="text-primary" aria-expanded={adding === "keyword"}
-        disabled={disabled || formulaEditing} onClick={() => toggleInput("keyword")}>
-        {adding === "keyword" ? "取消添加" : "添加关键词"}
-      </Button>
-      <Button type="button" size="sm" variant="ghost" className="text-primary" aria-expanded={adding === "ipc"}
-        disabled={disabled || formulaEditing} onClick={() => toggleInput("ipc")}>
-        {adding === "ipc" ? "取消添加" : "添加 IPC"}
-      </Button>
-    </div>}
+    {view === "query" && (removal ? (
+      <div className="ml-auto flex items-center gap-2">
+        <Button type="button" size="sm" variant="ghost" autoFocus onClick={endRemoval}>取消</Button>
+        <Button type="button" size="sm" variant="destructive" className="min-w-32" disabled={!selectedCount || disabled} onClick={confirmRemoval}>
+          移除所选{selectedCount ? `（${selectedCount}）` : ""}
+        </Button>
+      </div>
+    ) : (
+      <div className="ml-auto flex flex-wrap items-center justify-end gap-1 max-sm:[&_button]:px-1 max-sm:[&_button]:text-xs">
+        <AddTermPopover kind="keyword" displayId={displayId} disabled={controlsDisabled}
+          onAdd={value => changeTerms(addReportKeywords(route, value))} />
+        <AddTermPopover kind="ipc" displayId={displayId} disabled={controlsDisabled}
+          hint={searchMode === "keywords" && route.keywords.length ? "添加后将使用关键词和本组全部 IPC 分类号检索。" : undefined}
+          onAdd={value => changeTerms(addReportIpc(route, value))} />
+        <span aria-hidden="true" className="mx-1 h-3.5 w-px bg-border" />
+        <Button ref={removeTrigger} type="button" size="sm" variant="ghost" className="text-muted-foreground hover:text-destructive"
+          disabled={controlsDisabled || (!route.keywords.length && !route.ipcCodes.length)}
+          onClick={() => {
+            closeExpansion();
+            setMessage(null);
+            setRemoval({ keywords: [], ipcCodes: [] });
+          }}>移除</Button>
+        <Button type="button" size="sm" variant="ghost" className="gap-1 text-muted-foreground"
+          disabled={controlsDisabled || !route.initialTerms} title="恢复本特征最初的关键词、IPC 分类号和检索式" onClick={reset}>
+          <RotateCcw className="size-3.5" aria-hidden="true" />重置
+        </Button>
+      </div>
+    ))}
     {view !== "query" && onDelete && <Button type="button" variant="ghost" size="sm" className="text-muted-foreground hover:text-destructive" disabled={disabled} onClick={onDelete}>删除该特征</Button>}</div>
     {view !== "query" && <>
     {structured?.sourceStatus === "USER_SUPPLIED" && <label className="block space-y-1 text-sm"><span>补充特征内容</span><Textarea aria-label={`${displayId} 补充特征内容`} value={feature.text} maxLength={2000} disabled={disabled} onChange={event => { onText(event.target.value); }} /></label>}
@@ -152,73 +197,96 @@ function FeatureQuery({ route, feature, structured, units = [], displayId = "待
     </>}
     {view !== "feature" && <>
     <div className="space-y-2 text-sm" aria-label={`${displayId} 关键词分组`}>
-      {adding && <div className="space-y-2">
-        <div className="flex flex-wrap gap-2">
-          <input key={adding} autoFocus aria-label={`${displayId} ${adding === "ipc" ? "新 IPC 分类号" : "新关键词"}`} value={newEntry} maxLength={adding === "ipc" ? 400 : 2000}
-            placeholder={adding === "ipc" ? "如 H01M10/613，多个用逗号分隔" : "输入关键词，多个词用逗号分隔"} disabled={disabled || formulaEditing}
-            className="min-h-10 min-w-0 flex-1 rounded-lg border border-input bg-background px-3"
-            onChange={event => { setNewEntry(event.target.value); setMessage(null); }}
-            onKeyDown={event => {
-              if (event.nativeEvent.isComposing) return;
-              if (event.key === "Enter") { event.preventDefault(); confirmAddition(); }
-              if (event.key === "Escape") toggleInput(null);
-            }} />
-          <Button type="button" disabled={disabled || formulaEditing || !newEntry.trim()} onClick={confirmAddition}>确认添加</Button>
-        </div>
-        {message && <AlertMessage tone={message.tone}>{message.text}</AlertMessage>}
-        {!message && adding === "ipc" && searchMode === "keywords" && route.keywords.length > 0 &&
-          <p className="text-xs text-muted-foreground">添加后将使用关键词和本组全部 IPC 分类号检索。</p>}
-      </div>}
+      {removal ? <p className="text-xs leading-5 text-muted-foreground">选择要移除的关键词或 IPC 分类号，可多选。再次点击取消选中。</p>
+        : groups.length > 0 && <p className="text-xs leading-5 text-muted-foreground">
+        <span className="mr-2 font-medium text-primary">语义扩展</span>
+        点击关键词查看同义词、同位词、上位词和下位词。新增关键词或选用拓展词后，点击推荐的 IPC 分类号即可添加，再次点击取消。
+      </p>}
       <div className="flex flex-wrap items-center gap-2">
       <p className="w-20 font-medium text-muted-foreground">关键词</p>
-      {groups.length ? <div className="flex flex-wrap gap-2">{groups.map((group, index) =>
-        <Button key={index} type="button" variant={expansion?.index === index ? "secondary" : "outline"} size="sm"
-          aria-expanded={expansion?.index === index} disabled={disabled || formulaEditing}
-          onClick={() => void requestExpansion(index)} className="h-auto min-h-8 max-w-full whitespace-normal border-transparent bg-accent text-primary [overflow-wrap:anywhere]">
-          {group.keywords.join(` ${group.operator} `)}
-        </Button>)}</div> : <p className="text-muted-foreground">暂无关键词</p>}
+      {groups.length ? <div className="flex min-w-0 flex-wrap items-center gap-2">
+        {groups.map((group, index) => (
+          <div key={group.keywords[0]} role="group" aria-label={group.keywords.join(` ${group.operator} `)}
+            className={`flex min-w-0 max-w-full flex-wrap items-center ${removal ? "gap-2" : "rounded-md bg-accent px-1 font-medium text-primary"}`}>
+            {group.keywords.map((word, position) => (
+              <span key={word} className="inline-flex min-w-0 max-w-full items-center">
+                {position > 0 && <span className={removal ? "mr-2 text-xs text-muted-foreground" : "shrink-0"}>{group.operator}</span>}
+                {removal ? (
+                  <RemovalChoice value={word} selected={removal.keywords.includes(word)} disabled={disabled}
+                    onToggle={() => toggleRemoval("keywords", word)} />
+                ) : (
+                  <Button type="button" variant="ghost" size="sm"
+                    title={expansion?.sourceTerm === word ? "收起语义扩展" : "查看语义扩展"}
+                    aria-expanded={expansion?.sourceTerm === word} disabled={controlsDisabled}
+                    onClick={() => void requestExpansion(index, word)}
+                    className="h-auto min-h-8 min-w-0 max-w-full shrink px-1.5 py-1.5 whitespace-normal text-primary hover:bg-primary/10 hover:text-primary [overflow-wrap:anywhere]">
+                    <span className="min-w-0">{word}</span>
+                  </Button>
+                )}
+              </span>
+            ))}
+          </div>
+        ))}
+      </div> : <p className="text-muted-foreground">暂无关键词</p>}
       </div>
+      {!!route.concepts?.length && <details className="space-y-1 text-xs leading-5 text-muted-foreground">
+        <summary className="cursor-pointer text-primary">技术概念与原文依据</summary>
+        {route.concepts.map(item => <p key={item.term} className="[overflow-wrap:anywhere]">
+          <strong className="text-foreground">{item.term} · {item.priority}</strong> · {item.role}　「{item.source}」
+        </p>)}
+      </details>}
       {expansion && groups[expansion.index]?.keywords.includes(expansion.sourceTerm) && <div className="space-y-2 rounded-lg border p-3" aria-label="关键词拓展">
-        {expansion.error ? <AlertMessage tone="error"><p>{expansion.error}</p><Button type="button" variant="outline" size="sm" disabled={disabled || formulaEditing} onClick={() => void requestExpansion(expansion.index, true)}>重试</Button></AlertMessage>
+        {expansion.error ? <AlertMessage tone="error"><p>{expansion.error}</p><Button type="button" variant="outline" size="sm" disabled={disabled || formulaEditing} onClick={() => void requestExpansion(expansion.index, expansion.sourceTerm, true)}>重试</Button></AlertMessage>
           : !expansion.candidates ? <AlertMessage loading>正在生成拓展词…</AlertMessage>
           : (Object.keys(expansionLabels) as Array<keyof typeof expansionLabels>).map(relation => {
             const candidates = expansion.candidates?.filter(item => item.relation === relation) || [];
             return <div key={relation} className="flex flex-wrap items-center gap-2">
               <span className="w-12 text-muted-foreground">{expansionLabels[relation]}</span>
               {candidates.length ? candidates.map(({ term }) => {
-                const selected = groups[expansion.index].keywords.includes(term);
+                const separate = ["RELATED", "BROADER", "NARROWER"].includes(relation);
+                const selected = separate ? separateTerms.includes(term) && addedKeywords.includes(term) : groups[expansion.index].keywords.includes(term);
                 const exists = route.keywords.some(word => word.toLowerCase() === term.toLowerCase());
                 return <Button key={term} type="button" variant={selected ? "default" : "outline"} size="sm"
                   aria-pressed={selected} className="h-auto min-h-8 max-w-full whitespace-normal [overflow-wrap:anywhere]"
                   disabled={disabled || formulaEditing || (!selected && (route.keywords.length >= keywordLimit || exists))}
-                  onClick={() => {
-                    try {
-                      onRoute(toggleReportExpansion(route, expansion.sourceTerm, term));
-                      setMessage(null);
-                    } catch (error) {
-                      setMessage({ tone: "error", text: error instanceof Error ? error.message : "无法更新拓展词" });
-                    }
-                  }}>{selected && <Check aria-hidden="true" />}{term}</Button>;
+                  onClick={() => editTerms(() => {
+                    if (!separate) return toggleReportExpansion(route, expansion.sourceTerm, term);
+                    const next = selected ? removeReportTerm(route, "keyword", term) : addReportKeywords(route, term);
+                    setSeparateTerms(selected ? separateTerms.filter(word => word !== term) : [...separateTerms, term]);
+                    return next;
+                  })}>{selected && <Check aria-hidden="true" />}{term}</Button>;
               }) : <span className="text-muted-foreground">暂无</span>}
             </div>;
           })}
-        {expansion.candidates?.length ? <p className="text-xs text-muted-foreground">点击拓展词即可加入当前组，与原词用 OR 连接。再次点击即可移除。</p> : null}
+        {expansion.candidates?.length ? <p className="text-xs text-muted-foreground">上位词、下位词和关联词作为独立 AND 条件加入。其他候选确认后与原词用 OR 连接，再次点击可移除。</p> : null}
+        {expansion.candidates && <KeywordEvidence key={expansion.sourceTerm} selected={route.keywords} entries={expansion.candidates} />}
       </div>}
     </div>
     <div className="flex flex-wrap items-center gap-2 text-sm" aria-label={`${displayId} IPC 中文释义`}>
       <p className="w-20 font-medium text-muted-foreground">IPC 分类号</p>
-      {route.ipcCodes.length > 0 ? route.ipcCodes.map(code => <IpcCodeBadge key={code} code={code} lookup={ipcLookup} />)
-        : <span className="text-muted-foreground">暂无分类号</span>}
+      {route.ipcCodes.length > 0 ? <div className="flex min-w-0 flex-wrap gap-2">
+        {route.ipcCodes.map(code => removal ? (
+          <RemovalChoice key={code} value={code} ipc selected={removal.ipcCodes.includes(code)} disabled={disabled}
+            onToggle={() => toggleRemoval("ipcCodes", code)} />
+        ) : <IpcCodeBadge key={code} code={code} lookup={ipcLookup} />)}
+      </div> : <span className="text-muted-foreground">暂无分类号</span>}
     </div>
-    <ReportFeatureFormulaEditor formula={formula} keywordLimit={keywordLimit} label={displayId} disabled={disabled}
+    {route.initialRecommendation && <RecommendationEvidence initial
+      result={{ ...route.initialRecommendation, unverified: false }} selected={new Set(route.ipcCodes)}
+      disabled={controlsDisabled} onAdd={code => editTerms(() => addReportIpc(route, code))} />}
+    {addedKeywords.length > 0 && <IpcRecommendationRows keywords={addedKeywords} featureText={feature.text}
+      objectMethod={route.concepts?.filter(item => ["技术对象", "核心部件", "技术手段", "具体结构"].includes(item.role)).map(item => item.term).join(" ").slice(0, 400) || undefined}
+      selected={route.ipcCodes} disabled={controlsDisabled}
+      onToggle={(code, included) => editTerms(() => included ? removeReportTerm(route, "ipc", code) : addReportIpc(route, code))} />}
+    <ReportFeatureFormulaEditor formula={formula} keywordLimit={keywordLimit} label={displayId} disabled={disabled || !!removal}
       toolbar={<>
       <label className="flex flex-wrap items-center gap-3 text-sm font-medium">
         <span>检索式</span>
-        <select aria-label={`${displayId} 检索方式`} value={searchMode} disabled={disabled || formulaEditing}
+        <select aria-label={`${displayId} 检索方式`} value={searchMode} disabled={controlsDisabled}
           className="h-9 rounded-md border bg-background px-3"
           onChange={event => {
-            try { onRoute(setReportSearchMode(route, event.target.value === "ipc" ? "ipc" : event.target.value === "keywords_ipc" ? "keywords_ipc" : "keywords")); setMessage(null); }
-            catch (error) { setMessage({ tone: "error", text: error instanceof Error ? error.message : "无法切换检索方式" }); }
+            const mode = event.target.value;
+            editTerms(() => setReportSearchMode(route, mode === "ipc" ? "ipc" : mode === "keywords_ipc" ? "keywords_ipc" : "keywords"));
           }}>
           <option value="keywords">关键词检索</option>
           <option value="keywords_ipc" disabled={!route.ipcCodes.length}>关键词＋IPC 检索</option>
@@ -230,10 +298,10 @@ function FeatureQuery({ route, feature, structured, units = [], displayId = "待
         catch { setMessage({ tone: "error", text: "复制失败，可在文本框中手动复制" }); }
       }}>复制检索式</Button>
       </>}
-      onStart={() => { toggleInput(null); expansionRequest.current?.abort(); setExpansion(null); backup.current = route; setFormulaEditing(true); onRoute({ ...route, formulaMode: "manual", formula: "", queryStatus: "pending_validation" }); }}
-      onSave={value => { onRoute(applyReportFormula(route, value)); expansionCache.current.clear(); setFormulaEditing(false); }}
+      onStart={() => { closeExpansion(); setMessage(null); backup.current = route; setFormulaEditing(true); changeTerms({ ...route, formulaMode: "manual", formula: "", queryStatus: "pending_validation" }); }}
+      onSave={value => { changeTerms(applyReportFormula(route, value)); expansionCache.current.clear(); setFormulaEditing(false); }}
       onCancel={() => { onRoute(backup.current); setFormulaEditing(false); }} />
-    {!adding && message && <AlertMessage tone={message.tone}>{message.text}</AlertMessage>}
+    {message && <AlertMessage tone={message.tone}>{message.text}</AlertMessage>}
     </>}
   </section>;
   if (view !== "query") return editor;

@@ -2,6 +2,7 @@ import { modelTimeout } from "@/infrastructure/ai/runtime-config";
 import { Agent } from "@mastra/core/agent";
 import { z } from "zod";
 import { searchPatents } from "@/modules/patent-search/server/services/patent-search/service";
+import { formatPublicationNumber } from "@/modules/patents/domain/patent-number";
 import { patentAgentModel } from "../../../infrastructure/ai/model";
 import {
   patentInsightSchema,
@@ -42,7 +43,7 @@ export async function runDisclosurePatentSearch(input: {
     id: input.id,
     keywords,
     total: result.total,
-    items: result.items,
+    items: result.items.map(item => ({ ...item, docNumber: formatPublicationNumber(item) })),
     searchedAt: new Date().toISOString(),
   });
 }

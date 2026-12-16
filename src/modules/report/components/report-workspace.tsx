@@ -446,7 +446,7 @@ export function ReportWorkspace({
     setSearchView(draft?.view ?? (reportPage(task) === "materials" ? "results" : "conditions"));
     setSelection(draft ? items.filter(item => draft.selection.includes(item.id)).map(item => item.id)
       : readSelection(task.workflowRunId, items, task.state?.selectedPatentIds || []));
-    setResultView(draft ? { page: draft.page, filter: draft.filter, onlySelected: draft.onlySelected } : initialResults);
+    setResultView(draft ? { page: draft.page, filter: draft.filter, onlySelected: draft.onlySelected, resultFilter: draft.resultFilter } : initialResults);
   }
 
   function restoreHistory(current: ReportTask, history: WorkspaceHistory) {
@@ -1530,7 +1530,7 @@ export function ReportWorkspace({
                           <p>{formatClassificationExplanation(decision.reason)}</p>
                           <div className="flex flex-wrap gap-2">{("documentId" in decision && decision.documentId ? [decision.documentId] : "documentIds" in decision ? decision.documentIds || [] : []).map(id => {
                             const patent = classifications.find(item => item.patent.id === id)?.patent;
-                            return patent && patent.source !== "uploaded" && <PatentQuickAnalysis key={id} number={patent.docNumber} kind={patent.kind} title={patent.title} disabled={controlsDisabled} />;
+                            return patent && patent.source !== "uploaded" && <PatentQuickAnalysis key={id} number={formatPatentPublicationNumber(patent)} title={patent.title} disabled={controlsDisabled} />;
                           })}</div>
                           {"distinguishingFeatureIds" in decision && <p>区别特征：{decision.distinguishingFeatureIds.join("、")}；实际技术问题：{decision.actualTechnicalProblem}</p>}
                           {decision.result === "Y_COMBINATION_CANDIDATE" && <p>最接近文献：{decision.closestDocumentId}；组合理由：{formatClassificationExplanation(decision.motivation)}；组合障碍：{decision.obstacles.length ? decision.obstacles.map(formatClassificationExplanation).join("；") : "未报告"}</p>}

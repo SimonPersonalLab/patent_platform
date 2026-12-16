@@ -17,7 +17,7 @@ import {
   searchFormulaWorkflowOutputSchema,
 } from "@/modules/patent-search/contracts/search-formula";
 import { withPreparationBudget, reportPreparationTimeoutMs } from "@/modules/patent-search/server/preparation-budget";
-import { preparationCheckpoint, withPreparationCheckpointScope } from "@/infrastructure/ai/preparation-checkpoint";
+import { withPreparationCheckpointScope } from "@/infrastructure/ai/preparation-checkpoint";
 import { parsedDisclosureSchema } from "@/modules/disclosure/contracts/parsed";
 
 export const runtime = "nodejs";
@@ -73,9 +73,7 @@ async function handlePost(request: Request) {
       const resourceId = await getAnonymousResourceId();
       input = searchFormulaWorkflowInputSchema.parse({
         disclosure: text ? await traceStage("strategy.parse_disclosure_text", () =>
-          preparationCheckpoint("parsed-text-v1", text, value => parsedDisclosureSchema.parse(value),
-            () => parseDisclosureText(text, { extractKeywords: false, purpose: "search", minimumTextLength: 20 }),
-            { reusable: value => !!value.technicalSolution && !(value.parseWarnings || []).length }),
+          parseDisclosureText(text, { extractKeywords: false, purpose: "search", minimumTextLength: 20, cacheScope: resourceId }),
         ) : await traceStage(
           "strategy.parse_disclosure_file",
           async () =>
@@ -104,9 +102,17 @@ async function handlePost(request: Request) {
           }
           const retrievalPlan = confirmFeatureSearchPlan({ ...body.retrievalPlan, queryScope: "L1" }, disclosure);
           const cursor = z.string().max(512).optional().parse(body.cursor);
+          let routeIds: string[] | undefined;
+          if (body.routeIds !== undefined) {
+            const allowed = new Set(retrievalPlan.routes.map(route => route.id));
+            const selection = z.array(z.string().refine(id => !!id.trim() && allowed.has(id))).min(1).safeParse(body.routeIds);
+            if (!selection.success)
+              return Response.json({ error: "请从当前检索计划中选择有效的检索路线。" }, { status: 422 });
+            routeIds = [...new Set(selection.data)];
+          }
           const { searchKeywordFeaturePage } = await import("@/modules/report/server/keyword-feature-retriever");
           const result = await traceStage("formula.retrieve_features", () =>
-            searchKeywordFeaturePage(retrievalPlan, cursor),
+            searchKeywordFeaturePage(retrievalPlan, cursor, { routeIds }),
           );
           return Response.json({ items: result.items, total: result.total, nextCursor: result.nextCursor, warnings: result.retrieval?.warnings || [] });
         } catch (error) {

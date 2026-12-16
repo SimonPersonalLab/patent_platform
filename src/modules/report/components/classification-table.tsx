@@ -106,6 +106,7 @@ export function ClassificationTable({
         <TableBody className="block">
           {items.map((item, index) => {
             const summary = getReportComparisonSummary(item.classification);
+            const number = formatPatentPublicationNumber(item.patent);
             return (
               <TableRow
                 key={item.patent.id}
@@ -122,15 +123,15 @@ export function ClassificationTable({
                           rememberPatentReportLocation(conversationId);
                         }}
                         className="underline-offset-4 hover:underline aria-disabled:pointer-events-none aria-disabled:opacity-50" aria-label={`查看${item.patent.title}的专利详情`}>
-                        {formatPatentPublicationNumber(item.patent)} · 查看详情
+                        {number} · 查看详情
                       </Link>
-                    ) : formatPatentPublicationNumber(item.patent)}
+                    ) : number}
                   </p>
                   <p className="mt-1 text-base font-semibold leading-6">
                     {item.patent.title}
                   </p>
                   <ReportFeatureMatchSummary patent={item.patent} />
-                  {item.patent.source !== "uploaded" && <div className="mt-3"><PatentQuickAnalysis number={item.patent.docNumber} kind={item.patent.kind} title={item.patent.title} disabled={disabled} /></div>}
+                  {item.patent.source !== "uploaded" && <div className="mt-3"><PatentQuickAnalysis number={number} title={item.patent.title} disabled={disabled} /></div>}
                   {evidenceOnly && item.classification.featureMappings.length > 0 && <details className="mt-3 text-sm">
                     <summary className="cursor-pointer font-medium">查看逐项证据</summary>
                     <ul className="mt-2 space-y-3">

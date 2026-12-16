@@ -7,6 +7,7 @@ import { figureCaption } from "@/modules/disclosure/domain/figure-names";
 import { canUndoOptimization } from "@/modules/disclosure/domain/optimization-undo";
 import {
   sectionLabels,
+  type ClipboardRows,
   type DisclosureTask,
   type SectionKey,
 } from "@/modules/disclosure/contracts";
@@ -14,6 +15,7 @@ import { DisclosureSectionTables } from "../disclosure-section-tables";
 import { pasteDisclosureProse } from "../paste-disclosure-prose";
 import { limits } from "./constants";
 import { RevisionContent } from "./revision-content";
+import { FigureCheck } from "./figure-check";
 
 export type ChapterSection =
   | "techBackground"
@@ -27,12 +29,14 @@ export function SectionEditor({
   disabled,
   minHeight = "min-h-72",
   onChange,
+  onPasteTable,
 }: {
   section: SectionKey;
   value: string;
   disabled: boolean;
   minHeight?: string;
   onChange: (value: string) => void;
+  onPasteTable?: (rows: ClipboardRows) => void;
 }) {
   return (
     <Textarea
@@ -42,7 +46,7 @@ export function SectionEditor({
       disabled={disabled}
       maxLength={limits[section]}
       onChange={(event) => onChange(event.target.value)}
-      onPaste={(event) => pasteDisclosureProse(event, onChange)}
+      onPaste={(event) => pasteDisclosureProse(event, onChange, onPasteTable)}
       className={`${minHeight} resize-y bg-background text-sm leading-7`}
     />
   );
@@ -89,6 +93,8 @@ export function ChapterEditor({
   minHeight,
   onToggleRevision,
   onChange,
+  onPasteTable,
+  onRemoveTable,
   onUndo,
 }: {
   section: ChapterSection;
@@ -100,6 +106,8 @@ export function ChapterEditor({
   minHeight?: string;
   onToggleRevision: () => void;
   onChange: (value: string) => void;
+  onPasteTable: (rows: ClipboardRows) => void;
+  onRemoveTable: (id: string) => void;
   onUndo: () => void;
 }) {
   const base = task?.state.chapterRevisionBases?.[section];
@@ -147,9 +155,12 @@ export function ChapterEditor({
           disabled={disabled}
           minHeight={minHeight}
           onChange={onChange}
+          onPasteTable={onPasteTable}
         />
       )}
-      {task && <DisclosureSectionTables state={task.state} section={section} />}
+      {!revisionVisible && <p className="text-xs text-muted-foreground">可单独粘贴 Word 或 Excel 表格，表格将放在本章末尾。</p>}
+      {task && <DisclosureSectionTables state={task.state} section={section} disabled={disabled}
+        onRemove={revisionVisible ? undefined : onRemoveTable} />}
     </div>
   );
 }
@@ -163,6 +174,8 @@ export function InlineFigure({
   onCaptionChange,
   onMoveToCursor,
   onRemove,
+  onCheck,
+  checking,
 }: {
   task: DisclosureTask | null;
   imageId: string;
@@ -171,6 +184,8 @@ export function InlineFigure({
   onCaptionChange: (value: string) => void;
   onMoveToCursor: () => void;
   onRemove: () => void;
+  onCheck: () => void;
+  checking: boolean;
 }) {
   const index =
     task?.state.images.findIndex((image) => image.id === imageId) ?? -1;
@@ -194,7 +209,8 @@ export function InlineFigure({
         placeholder="请填写图片名称"
         onChange={(event) => onCaptionChange(event.target.value)}
       />
-      <div className="flex gap-2">
+      <FigureCheck image={image} checking={checking} disabled={disabled} onCheck={onCheck} />
+      <div className="flex flex-wrap gap-2">
         {image.section !== "techBackground" && (
           <Button
             size="sm"

@@ -1,5 +1,8 @@
 import type { DisclosureTable, DisclosureState, SectionKey } from "../contracts";
 
+// Word 表格的替代文字标题。回导时据此区分正文中的数据表与承载章节的模板表单。
+export const disclosureTableCaption = "交底书数据表";
+
 export const tableMarker = (id: string) => `【交底书附表-${id}】`;
 
 export function withoutTableMarkers(text: string): string {
@@ -28,7 +31,9 @@ export function updateTablePlacements(
 ): DisclosureState["tablePlacements"] {
   const placements = tablePlacementsForQuotes(state, section, quotes);
   if (!placements.length && !state.tablePlacements) return undefined;
-  return [...(state.tablePlacements || []).filter(item => item.section !== section), ...placements];
+  return [...(state.tablePlacements || []).filter(item =>
+    item.section !== section || isPastedTableSource(item.sourceId)),
+    ...placements.filter(item => !isPastedTableSource(item.sourceId))];
 }
 
 export const isPastedTableSource = (sourceId: string) => sourceId.startsWith("pasted-table:");
@@ -40,6 +45,30 @@ export function tablesForSection(state: DisclosureState, section: SectionKey) {
       ?.tables?.find(item => item.id === placement.tableId);
     return table ? [table] : [];
   });
+}
+
+export function disclosureTableText(table: DisclosureTable): string {
+  const { columns, rows } = layoutDisclosureTable(table);
+  return rows.map(row => {
+    const values = Array<string>(columns.length).fill("");
+    for (const { cell, column, continuation } of row.cells) {
+      if (!cell || continuation) continue;
+      values[column - 1] = cell.paragraphs.map(p => p.runs.map(run => run.text).join("")).join(" ")
+        .replace(/[\r\n\t]+/g, " ");
+    }
+    return values.join("\t");
+  }).join("\n");
+}
+
+export function sectionWithTables(state: DisclosureState, section: SectionKey) {
+  const text = state.sections[section];
+  const tables = tablesForSection(state, section);
+  if (!tables.length) return text;
+  const appendix = tables.map(table =>
+    [table.qualification, disclosureTableText(table)].filter(Boolean).join("\n")
+  ).join("\n\n");
+  const excerpt = appendix.length > 12000 ? appendix.slice(0, 12000) + "\n（附表内容已截断）" : appendix;
+  return [text, excerpt].filter(Boolean).join("\n\n");
 }
 
 export function disclosureMaterialLength(source: { text: string; tables?: DisclosureTable[] }) {

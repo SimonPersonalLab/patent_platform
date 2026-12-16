@@ -874,15 +874,9 @@ test("引文只允许空白差异，不能容忍参数变化、乱序、未知�
   );
 });
 
-test("真实 DOCX 表格文本可传入完整提取链，步骤和数值与文档原文相同", async () => {
+function tableDocument(rows) {
   const xmlEscape = (text) =>
     text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  const rows = [
-    ["1.2 技术背景", background],
-    ["1.3本发明的技术方案", solution],
-    ["1.4有益效果", effects],
-    ["1.5技术关键点和欲保护点", protection],
-  ];
   const zip = new AdmZip();
   zip.addFile(
     "[Content_Types].xml",
@@ -926,8 +920,22 @@ test("真实 DOCX 表格文本可传入完整提取链，步骤和数值与文�
         "</w:tbl></w:body></w:document>",
     ),
   );
-  const text = (await mammoth.extractRawText({ buffer: zip.toBuffer() })).value;
-  const state = sourceState(text);
+  return zip.toBuffer();
+}
+
+test("真实 DOCX 模板表格保留各章节原文，步骤和数值与文档相同", async () => {
+  const { extractDisclosureWritingMaterial } = require("../../src/modules/disclosure/server/material-parser.ts");
+  const buffer = tableDocument([
+    ["1.2 技术背景", background],
+    ["1.3本发明的技术方案", solution],
+    ["1.4有益效果", effects],
+    ["1.5技术关键点和欲保护点", protection],
+  ]);
+  const text = (await mammoth.extractRawText({ buffer })).value;
+  const actual = await extractDisclosureWritingMaterial({ fileName: "模板.docx", buffer });
+  assert.equal(actual.tables.length, 0);
+  assert.equal(actual.text.trim(), text.trim());
+  const state = sourceState(actual.text);
   const tool = organizer([new Error("offline")]);
   const next = apply(
     state,
@@ -935,4 +943,48 @@ test("真实 DOCX 表格文本可传入完整提取链，步骤和数值与文�
   );
   assert.equal(getUserTechnicalSolution(next), solution);
   assert.equal(next.sections.beneficialEffects, effects);
+});
+
+test("DOCX 数据表以真实单元格供 AI 分类，按编号生成章节且不把表格转写成正文", async () => {
+  const { extractDisclosureWritingMaterial } = require("../../src/modules/disclosure/server/material-parser.ts");
+  const { sectionWithTables, tablesForSection } = require("../../src/modules/disclosure/domain/disclosure-tables.ts");
+  const buffer = tableDocument([
+    ["指标", "现有技术", "本发明"],
+    ["预热时间", "20 min", "12 min"],
+  ]);
+  const material = await extractDisclosureWritingMaterial({ fileName: "参数.docx", buffer });
+  const state = sourceState(material.text);
+  state.sources[0].tables = material.tables;
+  const tool = organizer([output({ chapterQuotes: { beneficialEffects: quote(material.text) } })]);
+  const next = apply(state, await tool.organizeDisclosureMaterials({ state, instruction: "解析附件" }));
+  const sent = JSON.parse(tool.calls[0][1][1]);
+  assert.equal(sent.fragments.map(item => item.text).join(""), material.text);
+  assert.deepEqual(sent.tables, [{
+    fragmentId: sent.fragments[0].id,
+    text: "指标\t现有技术\t本发明\n预热时间\t20 min\t12 min",
+    truncated: false,
+  }]);
+  assert.equal(tablesForSection(next, "beneficialEffects").length, 1);
+  assert.doesNotMatch(next.sections.beneficialEffects, /附表-|12 min/);
+  assert.match(sectionWithTables(next, "beneficialEffects"), /预热时间\t20 min\t12 min/);
+});
+
+test("大表只随引用它的分段发送，原文与预览合计不超预算，完整表格仍在材料中", async () => {
+  const { extractDisclosureWritingMaterial } = require("../../src/modules/disclosure/server/material-parser.ts");
+  const value = "循环温度记录".repeat(3000) + "末行记录";
+  const buffer = tableDocument([["指标", "测试值"], ["温度变化", value]]);
+  const material = await extractDisclosureWritingMaterial({ fileName: "试验数据.docx", buffer });
+  const state = sourceState("普通文字".repeat(2300) + "。\n" + material.text);
+  state.sources[0].tables = material.tables;
+  const tool = organizer([output(), output()]);
+  await tool.organizeDisclosureMaterials({ state, instruction: "解析附件" });
+  const sent = tool.calls.map(messages => JSON.parse(messages[1][1]));
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0].tables, undefined);
+  const preview = sent[1].tables[0];
+  assert.equal(preview.truncated, true);
+  assert.match(preview.text, /循环温度记录/);
+  assert.doesNotMatch(preview.text, /末行记录/);
+  assert.ok(preview.text.length + sent[1].fragments.map(item => item.text).join("").length <= 12000);
+  assert.equal(state.sources[0].tables[0].rows[1].cells[1].paragraphs[0].runs[0].text, value);
 });

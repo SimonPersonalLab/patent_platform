@@ -426,7 +426,9 @@ test("历史原文审查提示被隐藏，模型提取和关键词错误仍保�
 });
 
 test("IPC 按每条技术特征推荐并保留候选，默认关键词检索不附加IPC", async () => {
-  const recommended = await recommendFeatureIpc(features, disclosure, async topic => {
+  const recommended = await recommendFeatureIpc(features, disclosure, async (topic, count, options) => {
+    assert.equal(count, 5);
+    assert.deepEqual(options.keywords, [topic.split("\n")[0]]);
     return [{ code: topic.startsWith(features[0].text) ? "H01M10/613" : "G01K1/14", description: "" }];
   });
   assert.deepEqual(recommended.get("F1"), ["H01M10/613"]);
@@ -686,4 +688,19 @@ test("纯语义查询只嵌入自然语言，回查版本过滤过期向量，�
   assert.equal(result.items.length, 1);
   assert.equal(result.items[0].id, "1");
   assert.ok(!JSON.stringify(hydrated.query).includes("multi_match"));
+});
+
+test("技术概念只保留可回查原词，IPC 优先使用核心词和对象，背景概念不引入检索式", async () => {
+  const initial = await prepareFeatureExtractionPlan(disclosure, async (_, schema) => schema.parse({ features: [{text: features[0].text}] }));
+  let context;
+  const result = await generateFeatureSearchPlan(disclosure,initial,async (_,schema)=>schema.parse({features:[{
+    id:"F1",keywords:["电池包","液冷板"],
+    concepts:[{term:"电池包",role:"技术对象",priority:"重要"},{term:"液冷板",role:"核心部件",priority:"核心"},
+      {term:"冷却管路",role:"技术手段",priority:"补充"},{term:"服务器",role:"应用领域",priority:"背景"}],
+  }]}),async (_features,_disclosure, _provider, focus)=>{context = focus.get("F1");return new Map();});
+  assert.deepEqual(context.keywords,["液冷板","电池包"]);
+  const route = result.routes[0];
+  assert.deepEqual(route.concepts.map(item=>item.term),["电池包","液冷板","冷却管路"]);
+  assert.ok(route.concepts.every(item=>item.source.includes(item.term)));
+  assert.doesNotMatch(route.formula,/服务器|冷却管路/);
 });

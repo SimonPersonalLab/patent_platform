@@ -14,6 +14,7 @@ export const ipcMessages = {
   IPC_VECTOR_CONNECTION: "IPC 向量服务连接失败，本次仅按字典文字匹配。",
   IPC_VECTOR_HTTP: "IPC 向量服务返回失败状态，本次仅按字典文字匹配。",
   IPC_VECTOR_FORMAT: "IPC 向量服务返回的数据格式或维度不正确，本次仅按有效字典匹配。",
+  IPC_VECTOR_INCOMPLETE: "Redis 中部分 IPC 向量缺失或无效，请核对向量版本或离线补建。",
   IPC_VECTOR_BUILDING: "IPC 字典向量尚未全部就绪，本次主要使用文字匹配，部分语义结果可能缺失。",
   IPC_NO_QUERY_TERMS: "需求中没有可用于 IPC 推荐的技术词，请补充技术对象或技术手段。",
   IPC_NO_MATCH: "IPC 字典已读取，但没有找到匹配候选。",

@@ -1,11 +1,12 @@
 "use client";
 import { AlertMessage } from "@/shared/ui/alert";
-import { imageDetectionFeedback } from "@/modules/disclosure/domain/image-detection-feedback";
+import { FigureCheck } from "./guided/figure-check";
 
 import * as React from "react";
 import { WorkspaceNavigation } from "@/modules/workspace/components/workspace-navigation";
 import { Button } from "@/shared/ui/button";
 import { PatentText } from "@/modules/patents/components/patent-text";
+import { formatPublicationNumber } from "@/modules/patents/domain/patent-number";
 import { Input } from "@/shared/ui/input";
 import {
   Sheet,
@@ -43,6 +44,7 @@ type Props = {
   load: (id: string) => Promise<void>;
   newTask: () => Promise<void>;
   perform: (input: DisclosureAction) => Promise<void>;
+  activeCheck: DisclosureAction | null;
   openSection: (section: SectionKey, content?: string) => void;
 };
 const titles: Record<DisclosureTool, string> = {
@@ -65,6 +67,7 @@ export function DisclosureTools({
   load,
   newTask,
   perform,
+  activeCheck,
   openSection,
 }: Props) {
   const [restoreVersion, setRestoreVersion] = React.useState(0);
@@ -184,7 +187,7 @@ export function DisclosureTools({
           {panel === "images" && (
             <>
               <p className="text-sm text-muted-foreground">
-                在底部输入框上传附图后，可在这里查看检测结果。
+                可以检查全部附图，也可以单独检测一张图片。
               </p>
               <Button
                 variant="outline"
@@ -208,25 +211,12 @@ export function DisclosureTools({
                   <figcaption className="break-words text-sm font-medium">
                     图{index + 1} {image.caption || image.name}
                   </figcaption>
-                  <AlertMessage tone={image.detection === "passed" ? "success" : image.detection === "pending" ? "info" : "warning"}>
-                    格式检查：
-                    {image.detection === "passed"
-                      ? "通过"
-                      : image.detection === "pending"
-                        ? "待检查"
-                        : "需要复核"}
-                    。{imageDetectionFeedback(image.reason)}
-                  </AlertMessage>
-                  {image.review && (
-                    <AlertMessage tone={image.review.status === "failed" ? "error" : image.review.status === "warning" || image.review.issues.length ? "warning" : "info"}>
-                      <p>{imageDetectionFeedback(image.review.summary)}</p>
-                      {image.review.issues.map((issue, i) => (
-                        <p key={i}>
-                          {imageDetectionFeedback(issue)}
-                        </p>
-                      ))}
-                    </AlertMessage>
-                  )}
+                  <FigureCheck
+                    image={image}
+                    disabled={disabled}
+                    checking={activeCheck?.action === "check-images" && (!activeCheck.imageId || activeCheck.imageId === image.id)}
+                    onCheck={() => void perform({ action: "check-images", imageId: image.id })}
+                  />
                   <Button
                     variant="ghost"
                     className="text-muted-foreground"
@@ -311,7 +301,7 @@ export function DisclosureTools({
                       />
                       <span className="min-w-0 space-y-1 break-words">
                         <span className="block font-medium">
-                          {item.docNumber || item.id}{" "}
+                          {formatPublicationNumber(item) || "公开号未提供"}{" "}
                           <PatentText>{item.title || "未命名专利"}</PatentText>
                         </span>
                         <span className="block text-xs text-muted-foreground">

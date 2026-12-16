@@ -17,6 +17,10 @@ export function isVisualTruncation(error: unknown) {
     signature(error),
   );
 }
+export function isVisualTimeout(error: unknown, status = modelErrorStatus(error)) {
+  return status === 408 || status === 504 ||
+    ((!status || status >= 500) && /timeout|timed.?out|ETIMEDOUT|deadline/i.test(signature(error)));
+}
 export function describeVisualError(error: unknown) {
   const status = modelErrorStatus(error),
     text = signature(error);
@@ -28,12 +32,7 @@ export function describeVisualError(error: unknown) {
   if (status === 400 || status === 404 || status === 422)
     return "图片模型或请求参数配置错误";
   if (status === 429) return "图片模型服务限流";
-  if (
-    status === 408 ||
-    status === 504 ||
-    /timeout|timed.?out|ETIMEDOUT/i.test(text)
-  )
-    return "图片模型响应超时";
+  if (isVisualTimeout(error, status)) return "图片模型响应超时";
   if (
     /JSON|schema|structured|invalid_format|invalid_json|invalid_schema|empty_answer|Zod/i.test(
       text,
@@ -48,15 +47,16 @@ export function describeVisualError(error: unknown) {
 /** 每项最多补做一次，整体超时/取消和永久配置错误不重试。 */
 export async function withVisualRetry<T>(
   attempt: (retry: boolean) => Promise<T>,
+  overall?: AbortSignal,
 ) {
   try {
     return await attempt(false);
   } catch (error) {
     assertOperationActive();
     const status = modelErrorStatus(error);
-    if ((error as { deadlineScope?: string })?.deadlineScope === "overall")
+    if (overall?.aborted || (error as { deadlineScope?: string })?.deadlineScope === "overall")
       throw error;
-    if (slowModelProfile() && (status === 408 || status === 504 || /timeout|timed.?out|deadline/i.test(signature(error)))) throw error;
+    if (slowModelProfile() && isVisualTimeout(error, status)) throw error;
     const transient =
       status === 408 ||
       status === 429 ||

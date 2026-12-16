@@ -630,6 +630,68 @@ test("检索式模块按已确认的一级技术特征生成条件并召回，�
   assert.deepEqual(await found.json(), { items: hits, total: 10123, nextCursor: "next-page", warnings: [] });
 });
 
+test("独立检索式始终校验完整计划，拒绝空路线和未知路线，只在搜索引擎查询所选范围", async () => {
+  const { searchKeywordFeaturePage } = require("../../src/modules/report/server/keyword-feature-retriever.ts");
+  const { getPatentSearchConfig } = require("../../src/modules/patent-search/server/search/config.ts");
+  const config = getPatentSearchConfig({ OPENSEARCH_URL: "http://opensearch.invalid" });
+  const plan = { routes: [
+    { id: "feature-F1", keywords: ["电机"], ipcCodes: [] },
+    { id: "feature-F2", keywords: [], ipcCodes: ["H02K"], searchMode: "ipc" },
+  ] };
+  let confirmations = 0;
+  const requests = [];
+  const route = loadModule("app/api/agent/patent-search-strategy/route.ts", {
+    "@/modules/conversations/server/anonymous-session": { getAnonymousResourceId: async () => "user-1" },
+    "@/modules/patent-search/contracts/search-formula": contracts,
+    "@/modules/disclosure/server/services/disclosure-parse/service": disclosureService,
+    "@/bootstrap/mastra": { mastra: {} },
+    "@/modules/report/server/feature-search-plan": {
+      confirmFeatureSearchPlan(input) {
+        confirmations++;
+        assert.equal(input.queryScope, "L1");
+        assert.equal(input.routes.length, 2);
+        if (!input.routes[0].keywords.length) throw new Error("第一条特征缺少关键词");
+        return input;
+      },
+    },
+    "@/modules/report/server/keyword-feature-retriever": {
+      searchKeywordFeaturePage: (confirmed, cursor, options) => searchKeywordFeaturePage(confirmed, cursor, {
+        ...options, config, request: async (_, body) => {
+          requests.push(body);
+          return { hits: { total: { value: 10023, relation: "eq" }, hits: [
+            { _source: { patent_id: "42" }, matched_queries: ["lexical", "feature-route:1"] },
+            { _source: { patent_id: "43" }, matched_queries: ["lexical"] },
+          ] } };
+        },
+      }),
+    },
+  });
+  const post = (routeIds, retrievalPlan = plan) => route.POST(new Request("http://localhost/api/agent/patent-search-strategy", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "search-formula-features", disclosure, retrievalPlan, routeIds }),
+  }));
+  for (const ids of [null, [], [""], [" "], [1], "feature-F1", ["feature-F2", "unknown"]]) {
+    const invalid = await post(ids);
+    assert.equal(invalid.status, 422);
+    assert.match((await invalid.json()).error, /有效的检索路线/);
+  }
+  const invalidPlan = { routes: [{ ...plan.routes[0], keywords: [] }, plan.routes[1]] };
+  assert.equal((await post(["feature-F2"], invalidPlan)).status, 422);
+  assert.equal(confirmations, 8);
+  assert.equal(requests.length, 0);
+  const selected = await post(["feature-F2", "feature-F2"]);
+  assert.equal(selected.status, 200);
+  const data = await selected.json();
+  assert.equal(data.total, 10023);
+  assert.deepEqual(data.items[0].retrievalRouteIds, ["feature-F2"]);
+  assert.ok(!("retrievalRouteIds" in data.items[1]));
+  assert.equal(requests.length, 1);
+  const selectedQuery = requests[0].query.bool.should[0].bool.must[0].bool;
+  assert.equal(selectedQuery.should.length, 1);
+  assert.match(JSON.stringify(selectedQuery), /H02K/);
+  assert.doesNotMatch(JSON.stringify(selectedQuery), /电机/);
+});
+
 test("特征确认后使用所属报告生成并保存检索条件，并拒绝并发覆盖", async () => {
   const id = "11111111-1111-4111-8111-111111111111";
   const task = { id, state: { disclosure }, status: "awaiting_approval", pendingApproval: { kind: "strategy" } };

@@ -116,6 +116,8 @@ const executeTools = createStep({
           const toolName = names[checkIndex];
           // 仅合并该工具负责的字段，不能用其旧快照覆盖其他工具的结果。
           result.issues.push(...check.issues.slice(baseline.issues.length));
+          if (command.action === "explain-terms" || command.action === "check-images")
+            result.reply = check.reply;
           if (toolName === "polishDisclosureSolutionTool") {
             result.patches = check.patches;
             result.reply = check.reply;

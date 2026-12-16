@@ -222,6 +222,19 @@
   line-height: 1.35;
   text-wrap: balance;
 }
+/* 依照侧栏之外的可用宽度排版，宽屏正文每行最多约 66 个汉字。 */
+.studio-chat-column {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: clamp(52rem, 90%, 70rem);
+  min-width: 0;
+  margin-inline: auto;
+  padding-inline: 1rem;
+}
+@media (min-width: 768px) {
+  /* 为右侧的对话定位按钮留出空间。 */
+  .studio-chat-column { padding-inline: 2rem; }
+}
 .studio-composer-dock { padding-top: 12px; background: var(--background); }
 .studio-composer-surface {
   box-shadow: 0 6px 24px light-dark(#16335b0b, #0003);

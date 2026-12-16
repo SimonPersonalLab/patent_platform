@@ -67,12 +67,16 @@ export function KeywordEditor({
   keywords,
   disabled,
   canExtract,
+  extracting,
+  feedback,
   onExtract,
   onChange,
 }: {
   keywords: Keywords;
   disabled: boolean;
   canExtract: boolean;
+  extracting: boolean;
+  feedback: string;
   onExtract: () => void;
   onChange: (next: Keywords) => void;
 }) {
@@ -88,10 +92,11 @@ export function KeywordEditor({
             size="sm"
             variant="ghost"
             className="text-primary"
-            disabled={disabled || !canExtract}
+            disabled={disabled || !canExtract || keywords.length >= 30}
+            aria-busy={extracting}
             onClick={onExtract}
           >
-            提取术语
+            {extracting ? "正在提取…" : "提取术语"}
           </Button>
           <Button
             size="sm"
@@ -105,6 +110,12 @@ export function KeywordEditor({
           </Button>
         </div>
       </div>
+      <p className="text-sm text-muted-foreground" role="status">
+        {extracting ? "正在从技术方案中提取术语，已有释义将保留。"
+          : feedback || (keywords.length >= 30 ? "已达到 30 个术语的上限。"
+            : canExtract ? "可提取原文中的专业术语和需解释的英文缩写，释义由你填写。"
+            : "填写技术方案后可以提取术语，也可以手动添加。")}
+      </p>
       {keywords.map((item, index) => (
         <div key={index} className="flex min-w-0 items-start gap-2">
           <div className="grid min-w-0 flex-1 gap-2 sm:grid-cols-[1fr_3fr]">

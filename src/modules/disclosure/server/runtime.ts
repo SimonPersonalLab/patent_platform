@@ -5,8 +5,9 @@ import { stateSchema, type DisclosureCommand, type DisclosureState } from "../co
 import { mergeSectionImpacts, sectionImpactsFor } from "../domain/dependencies";
 import { saveDisclosureWritingStep } from "../domain/writing-flow";
 import { remapImageOffsets } from "../domain/inline-image-layout";
-import { isUserChapterSection } from "../domain/chapter-policy";
+import { findDisclosureSuggestion, isUserChapterSection } from "../domain/chapter-policy";
 import { disclosureMaterialLength } from "../domain/disclosure-tables";
+import { TableInputError, updatePastedTables } from "../domain/pasted-tables";
 import { mapWithConcurrency } from "./concurrency";
 import { canUndoOptimization, solutionBlockLayout } from "../domain/optimization-undo";
 import {
@@ -94,6 +95,14 @@ export async function executeDisclosure(
         text: command.message,
       });
     }
+    if (command.action === "paste-table" || command.action === "remove-table") {
+      try {
+        updatePastedTables(state, command);
+      } catch (error) {
+        if (error instanceof TableInputError) throw new DisclosureRequestError(error.message, 400);
+        throw error;
+      }
+    }
     if (
       state.sources.reduce((sum, source) => sum + disclosureMaterialLength(source), 0) >
       150000
@@ -117,6 +126,9 @@ export async function executeDisclosure(
       ].includes(command.action)
     ) {
       stateSchema.parse(state);
+      const imageId = command.action === "check-images" ? command.imageId : undefined;
+      const images = imageId ? state.images.filter(image => image.id === imageId) : state.images;
+      if (imageId && !images.length) throw new DisclosureRequestError("图片已移除，请刷新后重试。", 404);
       const imageAssets = [
         "check",
         "check-solution",
@@ -125,7 +137,7 @@ export async function executeDisclosure(
       ].includes(command.action)
         ? (
             await mapWithConcurrency(
-              state.images,
+              images,
               4,
               async (image) => {
                 const asset = await getDisclosureAsset(
@@ -167,7 +179,7 @@ export async function executeDisclosure(
       if (command.action === "edit" || command.action === "accept" || command.action === "undo-optimization") {
         const section = command.section!;
         const before = state.sections[section];
-        const suggestion = state.suggestions.find((patch) => patch.section === section);
+        const suggestion = findDisclosureSuggestion(state, section);
         let snapshot: DisclosureState | undefined;
         if (command.action === "undo-optimization") {
           const undo = state.optimizationUndo?.[section];

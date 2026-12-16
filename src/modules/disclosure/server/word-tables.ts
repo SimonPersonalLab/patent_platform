@@ -1,5 +1,5 @@
 import type { DisclosureTable } from "../contracts";
-import { defaultDisclosureTableBorder, layoutDisclosureTable } from "../domain/disclosure-tables";
+import { defaultDisclosureTableBorder, disclosureTableCaption, layoutDisclosureTable } from "../domain/disclosure-tables";
 import { escapeWordXml } from "./word-layout";
 
 type Paragraph = DisclosureTable["rows"][number]["cells"][number]["paragraphs"][number];
@@ -66,5 +66,5 @@ export function wordDisclosureTable(table: DisclosureTable): string {
     return `<w:tr>${properties ? `<w:trPr>${properties}</w:trPr>` : ""}${cells}</w:tr>`;
   }).join("");
   const qualification = table.qualification ? wordTableParagraph({ runs: [{ text: table.qualification }] }, true) : "";
-  return `${qualification}<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>${borders}</w:tblBorders><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>${grid}</w:tblGrid>${rowXml}</w:tbl><w:p/>`;
+  return `${qualification}<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>${borders}</w:tblBorders><w:tblLayout w:type="fixed"/><w:tblCaption w:val="${disclosureTableCaption}"/></w:tblPr><w:tblGrid>${grid}</w:tblGrid>${rowXml}</w:tbl><w:p/>`;
 }

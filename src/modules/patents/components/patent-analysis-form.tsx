@@ -215,7 +215,6 @@ export function PatentAnalysisForm({
 
   return (
     <form
-      data-edit-container
       aria-label="专利解析"
       aria-busy={busy}
       className="input-surface @container/analysis space-y-5 rounded-2xl border bg-card p-3 shadow-sm sm:p-6"
@@ -345,10 +344,6 @@ export function PatentAnalysisForm({
       </div>
 
       <div className="flex flex-wrap items-center justify-end gap-3">
-        <div
-          data-edit-toolbar
-          className="mr-auto flex h-8 w-[100px] @max-[21rem]/analysis:order-last @max-[21rem]/analysis:basis-full @max-[21rem]/analysis:empty:hidden"
-        />
         <Button
           type="button"
           variant="ghost"
