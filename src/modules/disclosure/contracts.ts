@@ -16,6 +16,11 @@ export const sectionKeys = [
 ] as const;
 export const sectionKeySchema = z.enum(sectionKeys);
 export type SectionKey = z.infer<typeof sectionKeySchema>;
+export const materialTargets = [...sectionKeys, "images"] as const;
+export type MaterialTarget = (typeof materialTargets)[number];
+export const materialTargetsSchema = z.array(z.enum(materialTargets))
+  .min(1).max(materialTargets.length)
+  .refine(targets => new Set(targets).size === targets.length);
 export const sectionLabels: Record<SectionKey, string> = {
   inventionName: "发明名称",
   contactPerson: "联系人",

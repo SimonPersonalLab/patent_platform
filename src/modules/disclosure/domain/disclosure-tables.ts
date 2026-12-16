@@ -31,6 +31,8 @@ export function updateTablePlacements(
   return [...(state.tablePlacements || []).filter(item => item.section !== section), ...placements];
 }
 
+export const isPastedTableSource = (sourceId: string) => sourceId.startsWith("pasted-table:");
+
 export function tablesForSection(state: DisclosureState, section: SectionKey) {
   return (state.tablePlacements || []).flatMap(placement => {
     if (placement.section !== section) return [];

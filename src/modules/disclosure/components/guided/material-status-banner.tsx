@@ -1,5 +1,6 @@
 import { AlertMessage } from "@/shared/ui/alert";
 import { Button } from "@/shared/ui/button";
+import { sectionLabels, type MaterialTarget } from "../../contracts";
 
 export type MaterialProgress = {
   status: string;
@@ -9,6 +10,8 @@ export type MaterialProgress = {
     completed?: number;
     total?: number;
     operationId?: string;
+    targets?: MaterialTarget[];
+    summary?: string;
   };
 } | null;
 
@@ -19,7 +22,6 @@ export function MaterialStatusBanner({
   pending,
   working,
   editingBlocked,
-  onReextract,
   onRetry,
   onCancel,
 }: {
@@ -28,32 +30,41 @@ export function MaterialStatusBanner({
   pending: boolean;
   working: boolean;
   editingBlocked: boolean;
-  onReextract: () => void;
   onRetry: () => void;
   onCancel: () => void;
 }) {
   const pageSuffix = progress?.progress?.total
     ? `（${progress.progress.completed || 0}/${progress.progress.total}页）`
     : "";
+  const targets = progress?.progress?.targets;
+  const labels = targets?.map(target => target === "images" ? "文档附图" : sectionLabels[target]);
   return (
     <>
       {step < 4 && progress?.status === "done" && (
         <AlertMessage tone="success">
-          <p>附件提取已结束。如有遗漏，可重新读取原附件；已手动填写的内容会保留。</p>
-          <Button variant="outline" size="sm" disabled={!!working} onClick={onReextract}>
-            重新提取附件
-          </Button>
+          附件提取已完成。{targets
+            ? progress.progress?.summary || "请核对所选内容，未提取到的字段已保留原文。"
+            : "请核对提取内容，手动填写的内容已保留。"}
         </AlertMessage>
       )}
       {progress && (pending || progress.status === "failed") && (
-        <AlertMessage tone={progress.status === "failed" ? "error" : "info"} loading={progress.status !== "failed"}>
+        <AlertMessage inline tone={progress.status === "failed" ? "error" : "info"} loading={progress.status !== "failed"}>
           {progress.status === "failed" ? (
             <>
-              <p>后续材料提取未完成：{progress.error} 已提取的内容和您的填写均已保留。</p>
-              <Button variant="outline" size="sm" onClick={onRetry}>
-                重试后续提取
+              <p>
+                附件提取未完成。{progress.error || "暂时无法读取附件，请重试。"}
+                {labels ? `已保留原文。重试范围为${labels.join("、")}。` : " 已提取的内容和手动填写的内容均已保留。"}
+              </p>
+              <Button variant="outline" size="sm" disabled={working} onClick={onRetry}>
+                {labels ? "重试所选内容" : "重试后续提取"}
               </Button>
             </>
+          ) : labels ? (
+            <p>
+              {progress.progress?.phase === "upload" ? "正在上传材料，准备提取" : "正在提取"}
+              {labels.join("、")}{pageSuffix}。
+              {targets?.some(target => target !== "images") && "所选字段提取完成后可编辑。"}
+            </p>
           ) : (
             <p>
               {progress.progress?.phase === "visual"
@@ -66,7 +77,7 @@ export function MaterialStatusBanner({
                 : "可继续编辑本步骤。"}
             </p>
           )}
-          {pending && progress.progress?.operationId && (
+          {step > 0 && pending && progress.progress?.operationId && (
             <Button variant="outline" size="sm" onClick={onCancel}>
               取消提取
             </Button>

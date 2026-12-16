@@ -291,6 +291,7 @@ function mergeExtraction(
 export async function organizeDisclosureMaterials(input: {
   state: DisclosureState;
   instruction: string;
+  sections?: (keyof DisclosureState["sections"])[];
 }): Promise<ModelResult> {
   const local = await traceStage(
     "disclosure.material.local_extract",
@@ -299,6 +300,8 @@ export async function organizeDisclosureMaterials(input: {
   const present = (section: keyof DisclosureState["sections"]) =>
     input.state.sections[section].trim() ||
     local.patches.find((patch) => patch.section === section)?.content.trim();
+  if (input.sections?.every(section => section === "technicalSolution"
+    ? local.technicalSolutionQuotes?.length : present(section))) return local;
   const uploaded = input.state.sources.findLast(source => /\.(?:doc|docx|pdf)$/i.test(source.label));
   const isPublishedPatent = uploaded && /\.pdf$/i.test(uploaded.label) && patentSpecificationSections(uploaded.text) !== null;
   if (
@@ -408,6 +411,7 @@ export async function organizeDisclosureMaterials(input: {
   const material = candidates.at(-1) || latestMaterial;
   if (
     !result.technicalSolutionQuotes?.length &&
+    (!input.sections || input.sections.includes("technicalSolution")) &&
     resolvedChunks.length === 1 &&
     !failures.some((reason) => reason !== "模型返回格式异常") &&
     !getUserTechnicalSolution(input.state) &&

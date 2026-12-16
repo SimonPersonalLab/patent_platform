@@ -6,14 +6,14 @@ const fs=require('node:fs');
 const ts=require('typescript');
 const vm=require('node:vm');
 const {initialState}=require('../../src/modules/disclosure/contracts.ts');
-const {extractionStepReady,isExtractionPending}=require('../../src/modules/disclosure/domain/extraction-readiness.ts');
-function route(status){
+const {extractionStepReady,extractionSectionReady,isExtractionPending}=require('../../src/modules/disclosure/domain/extraction-readiness.ts');
+function route(status,progress){
  let executed=0;
  const file=require.resolve('../../app/api/agent/disclosures/[id]/route.ts');delete require.cache[file];
  const original=Module._load;
  Module._load=function(name,...args){
   if(name==='@/modules/conversations/server/anonymous-session')return {getAnonymousResourceId:async()=> 'owner'};
-  if(name==='@/modules/disclosure/server/staged-material')return {materialJob:async()=>status?{status}:null};
+  if(name==='@/modules/disclosure/server/staged-material')return {materialJob:async()=>status?{status,progress}:null};
   if(name==='@/modules/disclosure/server/task-service')return {getDisclosureTask:async()=>({state:initialState()})};
   if(name==='@/modules/disclosure/server/runtime')return {executeDisclosure:async()=>{executed++;return {id:'test'};}};
   return original.call(this,name,...args);
@@ -30,6 +30,25 @@ test('材料等待或提取中禁止保存与AI修改，完成或失败后恢复
    assert.equal(response.status,locked?409:200);
    assert.equal(r.executed(),locked?0:1);
    if(locked)assert.match((await response.json()).error,/完成后可编辑/);
+  }
+ }
+});
+test('按范围提取时，即使已有文字也锁定勾选项，同一步的其他字段允许保存',async()=>{
+ const state=initialState();
+ state.sections.inventionName='已有的名称';
+ const progress={phase:'visual',targets:['inventionName','beneficialEffects']};
+ for(const status of ['pending','running','done','failed']){
+  const job={status,progress},locked=isExtractionPending(job);
+  assert.equal(extractionSectionReady(state,'inventionName',job),!locked);
+  assert.equal(extractionStepReady(state,0,job),true);
+  assert.equal(extractionStepReady(state,3,job),true);
+  for(const section of ['inventionName','contactPerson','beneficialEffects','protectionPoints']){
+   const r=route(status,progress);
+   const command={action:'save-step',operationId:crypto.randomUUID(),baseVersion:0,sections:{[section]:'新内容'},message:''};
+   const response=await r.api.POST(new Request('http://localhost/api/task',{method:'POST',body:JSON.stringify(command)}),{params:Promise.resolve({id:crypto.randomUUID()})});
+   const blocked=locked&&progress.targets.includes(section);
+   assert.equal(response.status,blocked?409:200);
+   assert.equal(r.executed(),blocked?0:1);
   }
  }
 });

@@ -1079,7 +1079,6 @@ function AssistantWorkspaceContent({
               key={analysisKey}
               conversationId={analysisConversationId}
               onExit={() => switchChatMode("qa")}
-              onNew={() => openInlineTool("analysis")}
               onBusyChange={setAnalysisBusy}
               onSaved={(id) => {
                 setActiveAnalysisId(id);

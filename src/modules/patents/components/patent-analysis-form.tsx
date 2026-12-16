@@ -176,14 +176,10 @@ function PatentFilePicker({
 export function PatentAnalysisForm({
   initialInput,
   busy,
-  cancelling,
-  onCancel,
   onSubmit,
 }: {
   initialInput?: AnalysisInput;
   busy: boolean;
-  cancelling: boolean;
-  onCancel?: () => void;
   onSubmit: (input: AnalysisInput) => void;
 }) {
   const [source, setSource] = useState<AnalysisInput["source"]>(
@@ -200,7 +196,7 @@ export function PatentAnalysisForm({
   );
   const [numbersTouched, setNumbersTouched] = useState(false);
   const byNumber = source === "numbers";
-  const disabled = busy || cancelling;
+  const disabled = busy;
   const { numbers, customFocus: unrecognized } = useMemo(
     () => splitPatentAnalysisInput(numberText.normalize("NFKC")),
     [numberText],
@@ -371,38 +367,24 @@ export function PatentAnalysisForm({
           <Trash2 aria-hidden />
           清空
         </Button>
-        {onCancel ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="lg"
-            className="h-11 rounded-lg @max-[19rem]/analysis:flex-1"
-            disabled={cancelling}
-            onClick={onCancel}
-          >
-            <Loader2 className="animate-spin" aria-hidden />
-            {cancelling ? "取消中…" : "取消解析"}
-          </Button>
-        ) : (
-          <Button
-            type="submit"
-            size="lg"
-            className="h-11 rounded-lg has-[>svg]:px-5 @max-[19rem]/analysis:flex-1"
-            disabled={!ready}
-          >
-            {busy ? (
-              <>
-                <Loader2 className="animate-spin" aria-hidden />
-                解析中…
-              </>
-            ) : (
-              <>
-                <FileScan aria-hidden />
-                开始解析
-              </>
-            )}
-          </Button>
-        )}
+        <Button
+          type="submit"
+          size="lg"
+          className="h-11 rounded-lg has-[>svg]:px-5 @max-[19rem]/analysis:flex-1"
+          disabled={!ready}
+        >
+          {busy ? (
+            <>
+              <Loader2 className="motion-safe:animate-spin" aria-hidden />
+              解析中…
+            </>
+          ) : (
+            <>
+              <FileScan aria-hidden />
+              开始解析
+            </>
+          )}
+        </Button>
       </div>
     </form>
   );
