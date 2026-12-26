@@ -110,6 +110,13 @@ async function handlePost(request: Request) {
               return Response.json({ error: "请从当前检索计划中选择有效的检索路线。" }, { status: 422 });
             routeIds = [...new Set(selection.data)];
           }
+          if (body.unified === true) {
+            const { featureStrategy } = await import("@/modules/report/domain/result-sources");
+            const { formulaPage } = await import("@/modules/patent-search/server/search/workspace-search");
+            const strategy = (saved?: { counts?: Record<string, unknown> }) => featureStrategy(retrievalPlan,
+              body.connector === "AND" ? "AND" : "OR", saved?.counts?.solution ? disclosure.technicalSolution : undefined);
+            return Response.json(await traceStage("formula.retrieve_features", () => formulaPage(strategy, body)));
+          }
           const { searchKeywordFeaturePage } = await import("@/modules/report/server/keyword-feature-retriever");
           const result = await traceStage("formula.retrieve_features", () =>
             searchKeywordFeaturePage(retrievalPlan, cursor, { routeIds }),

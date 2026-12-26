@@ -96,12 +96,13 @@ test("确认、展示和复制保留手动OR/NOT及括号，未保存草稿阻�
   );
 });
 
-test("手动语法拒绝缺词、括号错误、过多关键词和隐藏字段限定", () => {
+test("手动语法拒绝缺词、括号错误、过多关键词和非文本非 IPC 字段", () => {
   for (const value of [
     '("电机" AND)',
     '("电机" OR "转子"',
     "(H02K)",
-    'DESC=("电机")',
+    'PA=("电机")',
+    'IPC=电机 AND 转子',
     Array.from({ length: 9 }, (_, i) => `"词${i}"`).join(" OR "),
   ])
     assert.throws(() => readReportFormula(value));

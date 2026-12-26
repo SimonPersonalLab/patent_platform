@@ -438,6 +438,25 @@ for (const state of ["missing_index", "missing_field", "empty"]) {
   });
 }
 
+test("按语义补充筛选时先限定已核验的候选，再统计和分页", async () => {
+  let page;
+  const result = await searchOpenSearchPatents({ ...params, browseAll: true, semanticOnly: true, applicant: "企业" }, config(), {
+    request: async (path, body) => {
+      if (path.endsWith("/_mapping")) return mapping;
+      if (body._source === false) return response([{}]);
+      if (body.query.knn) return response([hit("a"), hit("b")]);
+      if (!body.track_total_hits) return response([hit("a"), hit("b", { content_version: "expired" })]);
+      page = body;
+      return response([{ ...hit("a"), matched_queries: ["lexical"] }]);
+    },
+    embed: async () => [1, 0, 0],
+    readinessCache: new VectorReadinessCache(),
+  });
+  assert.deepEqual(page.query.bool.filter, [...filtersFor({ applicant: "企业" }), { terms: { patent_id: ["a"] } }]);
+  assert.equal(result.total, 1);
+  assert.deepEqual(result.items[0].matchSources, ["keyword", "semantic"]);
+});
+
 test("查询向量、筛选条件、候选回查、RRF 与去重接入正常流程", async () => {
   const current = {
     ...params,

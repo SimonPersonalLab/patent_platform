@@ -629,6 +629,7 @@ test("完整检索式从工作台确认到保存、翻页均保留原式和附�
   assert.equal(api.calls.find(([key]) => key === "save")[3].lastMessagePreview, "已应用检索策略：" + formula);
   const first = api.calls.find(([key]) => key === "search")[1];
   assert.equal(first.formula, formula);
+  assert.equal(first.traceFormulaGroups, true);
   assert.equal(first.keywords.length, 0);
   assert.equal(first.ipcCodes.length, 0);
   let next;
@@ -641,6 +642,7 @@ test("完整检索式从工作台确认到保存、翻页均保留原式和附�
   assert.equal((await page.POST(request({ strategy: saved, cursor: "second" }))).status, 200);
   assert.equal(next.cursor, "second");
   assert.equal(next.formula, formula);
+  assert.equal(next.traceFormulaGroups, true);
   assert.equal(next.applicant, "测试企业");
   assert.equal(next.kind, "U");
   assert.equal(next.searchScope, "all");

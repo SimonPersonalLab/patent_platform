@@ -13,6 +13,7 @@ const input = z.object({
   groups: z.array(z.array(z.string().trim().min(1).max(100)).min(1).max(MAX_FORMULA_KEYWORDS)).max(MAX_FORMULA_KEYWORDS).optional(),
   objectMethod: z.string().trim().max(400).optional(),
   featureText: z.string().trim().max(2000).optional(),
+  candidatesOnly: z.boolean().optional(),
 }).strict();
 const limit = 5;
 const cancelled = () => Response.json({ error: "已取消本次 IPC 推荐。" }, { status: 499 });
@@ -57,7 +58,7 @@ export async function POST(request: Request) {
       if (unique.size === limit) break;
     }
     const items = [...unique].map(([code, description]) => ({
-      code, description, evidence: evidence.find(row => row.code === code),
+      code, description, evidence: data.candidatesOnly ? undefined : evidence.find(row => row.code === code),
     }));
     const progress = ipcLoadStatus();
     const vectorError = [...diagnostics].find(code => code.startsWith("IPC_VECTOR_") && code !== "IPC_VECTOR_BUILDING");
@@ -80,7 +81,7 @@ export async function POST(request: Request) {
         : vectorError === "IPC_VECTOR_TIMEOUT" ? "语义查询超时，已保留其他推荐依据。"
         : "语义匹配暂不可用，已保留其他推荐依据。";
     }
-    const trials = !refreshing && !unverified && evidence.length
+    const trials = !data.candidatesOnly && !refreshing && !unverified && evidence.length
       ? await trialSearch(groups.map(group => group.keywords), items[0]?.code, request.signal) : undefined;
     if (request.signal.aborted) return cancelled();
     return Response.json({ items, unverified, warning, progress, refreshing, trials });

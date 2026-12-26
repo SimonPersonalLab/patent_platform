@@ -23,7 +23,7 @@ export async function POST(request: Request) {
   } catch (error) {
     if (error instanceof ReportMaterialError) return Response.json({ error: error.message }, { status: 422 });
     if (error instanceof z.ZodError || error instanceof SyntaxError)
-      return Response.json({ error: "请提供技术方案及至少一篇对比文献，公开号和上传文件各不超过 10 篇" }, { status: 400 });
+      return Response.json({ error: "请提供技术方案及至少一篇对比文献，上传文件不超过 10 篇" }, { status: 400 });
     console.error("Direct report creation failed", error);
     return Response.json({ error: "未能创建报告，请检查文献后重试" }, { status: 500 });
   }

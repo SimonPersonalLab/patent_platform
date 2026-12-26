@@ -1,3 +1,5 @@
+import { explorationSchema, scopeCodes } from "@/modules/patent-search/contracts/exploration";
+import { formulaSetSchema } from "@/modules/patent-search/domain/formula-set";
 import { z } from "zod";
 import { parsePatentNumber } from "@/modules/patents/domain/patent-number";
 import { parseKeywordExpression } from "@/modules/patent-search/domain/keyword-expression";
@@ -212,14 +214,48 @@ export const searchStrategyFieldsSchema = z
   })
   .strict();
 
+// 绑定用户确认的原式及特征分支，供检索和结果归属共用。
+export const formulaLabelsSchema = z.object({
+  formula: z.string().max(2000),
+  connector: z.enum(["OR", "AND"]).optional(),
+  features: z.array(z.object({
+    label: z.string().max(200), title: z.string().max(2000),
+    // 未设置时沿用特征原名，null 表示仅从语义检索中删除，仍保留检索式分支。
+    vectorText: z.string().max(2000).nullish(),
+    formulaSet: formulaSetSchema.optional(),
+    preferredIpc: z.array(z.string().regex(/^[A-HY](?:\d{2}(?:[A-Z](?:\d{1,4}(?:\/\d{2,6})?)?)?)?$/)).max(10).optional(),
+    formula: z.string().trim().min(1).max(2000).optional(),
+    featureId: z.string().max(128).optional(),
+  })).max(100),
+});
+export type FormulaLabels = z.infer<typeof formulaLabelsSchema>;
+
 // 完整检索式只在人工确认时接受，避免改变生成模型使用的结构化输出。
 const workbenchFields = searchStrategyFieldsSchema.extend({
   formula: z.string().trim().optional(),
+  formulaLabels: formulaLabelsSchema.optional(),
+  exploration: explorationSchema.optional(),
 });
 export type SearchStrategy = z.infer<typeof workbenchFields>;
 
 const validateStrategy =
   (value: SearchStrategy, ctx: z.RefinementCtx) => {
+    const options = value.exploration;
+    if (options) {
+      const codes = options.ipcPolicy === "off" ? [] : scopeCodes(options.ipc);
+      const issue = (message: string) => ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["exploration"], message });
+      if (codes.length > 10 || codes.some(code => !/^[A-HY](?:\d{2}(?:[A-Z](?:\d{1,4}(?:\/\d{2,6})?)?)?)?$/.test(code)))
+        issue("请填写最多 10 个有效的 IPC 前缀，例如 H02J、H02J7/00");
+      if (options.mode !== "formula" && !options.semanticText.trim()) issue("请输入用于语义检索的技术方案");
+      if (options.mode === "hybrid" && options.includeSolution && !options.solutionText?.trim())
+        issue("请填写整体技术方案，或取消整体方案语义检索");
+      if (options.mode === "semantic" && value.formula) issue("语义检索请使用独立的 IPC 范围和高级筛选");
+      if (options.mode === "hybrid" && !value.formula && !(codes.length && options.ipcPolicy === "strict"))
+        issue("混合检索需要检索式或严格限定的 IPC 范围");
+      if (options.mode !== "formula" && value.docNumber) issue("精确查询公开号请切换到检索式检索");
+      if (value.keywords.length || value.keywordExpression || value.keywordGroups?.length || value.excludedKeywords?.length || value.ipcCodes.length)
+        issue("请使用检索式和独立的 IPC 范围填写条件");
+    }
     if (value.formula !== undefined) {
       try {
         validateWorkbenchFormula(value.formula);
@@ -275,7 +311,8 @@ const validateStrategy =
       !value.appDateFrom &&
       !value.appDateTo &&
       !value.kind &&
-      !value.applicant
+      !value.applicant &&
+      !(options && (options.mode !== "formula" || (options.ipcPolicy === "strict" && scopeCodes(options.ipc).length)))
     )
       ctx.addIssue({
         code: z.ZodIssueCode.custom,

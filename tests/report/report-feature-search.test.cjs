@@ -261,13 +261,15 @@ test("超过十二条分层特征可从策略确认进入检索，完整保留�
   assert.equal(confirmed.disclosure.keyTechnicalFeatures.length, 28);
   assert.deepEqual(confirmed.disclosure.keyTechnicalFeatures, prepared.features.map(feature => feature.text));
   assert.equal(confirmed.retrievalPlan.routes.length, 14);
-  const queries = [];
-  const search = execute("searchPatentsStep", { retrieveReportFeatures: state => retrieveReportFeatures(state, {
-    mode: "keyword",
-    keyword: async route => { queries.push(route); return { status: "ready", items: [] }; } }) });
+  const { featureStrategy } = require("../../src/modules/report/domain/result-sources.ts");
+  const search = execute("searchPatentsStep", { featureStrategy,
+    retrieveManualPatents: (state, query) => {
+      assert.equal(query.exploration.mode, "hybrid");
+      assert.equal(query.formulaLabels.connector, "OR");
+      assert.equal(query.formulaLabels.features.length, 14);
+      return state;
+    } });
   const retrieved = reportWorkflowContextSchema.parse(await search({ inputData: confirmed }));
-  assert.equal(queries.length, 14, "只对一级特征执行关键词检索");
-  assert.equal(retrieved.retrievalRounds.length, 14, "说明书已包含在首轮全文检索，不再额外OR召回");
   assert.equal(retrieved.disclosure.keyTechnicalFeatures.length, 28);
   assert.equal(retrieved.retrievalPlan.targetStructure.features.filter(feature => feature.hierarchyLevel === "L2").length, 14);
   assert.equal(reportWorkflowContextSchema.safeParse({ ...retrieved, disclosure: { ...retrieved.disclosure, keyTechnicalFeatures: [123] } }).success, false);
@@ -425,7 +427,7 @@ test("历史原文审查提示被隐藏，模型提取和关键词错误仍保�
   assert.deepEqual(featureWarnings(["方案完整性待核查：保护点与说明书不一致", "引用已在所示来源文本中定位；是否支持特征描述仍需用户逐条判断。", "F1：关键词提取失败，请重试。"]), ["F1：关键词提取失败，请重试。"]);
 });
 
-test("IPC 按每条技术特征推荐并保留候选，默认关键词检索不附加IPC", async () => {
+test("IPC 按每条技术特征推荐，有分类号时默认启用三种检索式", async () => {
   const recommended = await recommendFeatureIpc(features, disclosure, async (topic, count, options) => {
     assert.equal(count, 5);
     assert.deepEqual(options.keywords, [topic.split("\n")[0]]);
@@ -435,10 +437,10 @@ test("IPC 按每条技术特征推荐并保留候选，默认关键词检索不�
   let calls = 0;
   const result = await prepareWithIpc(disclosure, async (prompt, schema) => ++calls === 1 ? schema.parse({ features: features.map(({ text }) => ({ text })) }) : oneKeyword(prompt, schema, [{ id: "F1", keywords: ["液冷板"] }, { id: "F2", keywords: ["温度传感器"] }]), async () => recommended);
   assert.deepEqual(result.routes[0].ipcCodes, ["H01M10/613"]);
-  assert.equal(result.routes[0].searchMode, "keywords");
-  assert.ok(!result.routes[0].formula.includes("H01M10/613"));
+  assert.deepEqual(result.routes[0].searchModes, ["keywords", "keywords_ipc", "ipc"]);
+  assert.ok(result.routes[0].formula.includes("H01M10/613"));
   assert.deepEqual(result.routes[1].ipcCodes, ["G01K1/14"]);
-  assert.ok(!result.routes[1].formula.includes("G01K1/14"));
+  assert.ok(result.routes[1].formula.includes("G01K1/14"));
 });
 
 test("IPC 推荐失败不阻断提词，分类号选填并明确提示；旧文件分类号可保留", async () => {
@@ -451,6 +453,7 @@ test("IPC 推荐失败不阻断提词，分类号选填并明确提示；旧文�
   assert.ok(result.warnings.some(warning => warning.includes("IPC 推荐未完成")));
   assert.equal(result.routes[0].keywords[0], "液冷板");
   assert.deepEqual(result.routes[0].ipcCodes, []);
+  assert.deepEqual(result.routes[0].searchModes, ["keywords"]);
   const fallback = await prepare({ ...disclosure, ipcSuggestions: [{ code: "H01M10/613", name: "忽略该模型释义" }] });
   assert.deepEqual(fallback.routes[0].ipcCodes, ["H01M10/613"]);
 });

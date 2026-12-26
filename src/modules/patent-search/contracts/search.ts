@@ -1,4 +1,5 @@
 export interface PatentSearchResult {
+  passage?: import("./exploration").Passage;
   id: string;
   docNumber: string;
   country?: string;
@@ -16,6 +17,7 @@ export interface PatentSearchResult {
 }
 
 export interface PatentSearchResponse {
+  exploration?: import("./exploration").ExplorationSnapshot;
   degraded?: boolean;
   effectiveSearchScope?: "title_abstract";
   degradationNotice?: string;
@@ -40,6 +42,8 @@ export type PatentSortBy = "pub_date_desc" | "pub_date_asc" | "relevance";
 export interface PatentSearchParams {
   keywordGroups?: Array<{ keywords: string[]; operator: "AND" | "OR" }>;
   browseAll?: boolean;
+  /** 浏览结果时，仅保留通过原检索条件校验的语义候选。 */
+  semanticOnly?: boolean;
   cursor?: string;
   searchScope?: "title_abstract" | "title_abstract_claims" | "all";
   /** 按公开文献号精确查询，供工作台和问答共用。 */

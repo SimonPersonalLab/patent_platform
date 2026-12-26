@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import type { IpcEvidence } from "../server/ipc/rank";
 import type { Trial } from "../server/search/recommendation-corpus";
 import { RecommendationFeedback } from "./recommendation-feedback";
-import { Check } from "lucide-react";
 import { Button } from "@/shared/ui/button";
 import { MAX_FORMULA_KEYWORDS } from "../domain/formula-builder";
 import { normalizeIpc } from "../domain/query";
@@ -36,15 +35,14 @@ export function IpcRecommendations({ keywords, featureText, groups, selected, di
 
 let pendingStatus: Promise<Recommendations["progress"]> | undefined;
 function readStatus() {
-  // 多个关键词行共享同一次状态读取，轮询不触发模型调用。
+  // 多个词共享同一次状态读取，轮询不触发模型调用。
   return pendingStatus ??= fetch("/api/report/ipc-recommendations", {
     cache: "no-store", signal: AbortSignal.timeout(5000),
   }).then(response => response.ok ? response.json() : undefined)
     .catch(() => undefined).finally(() => { pendingStatus = undefined; });
 }
 
-export function RecommendationEvidence({ result, selected, disabled, onAdd, initial }: {
-  initial?: boolean;
+function RecommendationEvidence({ result, selected, disabled, onAdd }: {
   result: Recommendations; selected: Set<string>; disabled: boolean; onAdd: (code: string) => void;
 }) {
   const items = result.items.filter(item => item.evidence);
@@ -53,11 +51,14 @@ export function RecommendationEvidence({ result, selected, disabled, onAdd, init
   const families = items[0].evidence?.families;
   const parents = new Set(items.flatMap(item => item.evidence?.parents || []));
   return <details className="w-full min-w-0 space-y-1 text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">
-    <summary className="cursor-pointer text-primary">{initial ? "初次推荐依据与试检索" : "推荐依据与试检索"}</summary>
+    <summary className="cursor-pointer text-primary">推荐依据与试检索</summary>
     <p>{sample === undefined ? "专利统计暂不可用" : !sample ? "专利库未命中相似文献" :
       `相似样本 ${sample} 条，其中 ${families || 0} 条按同族去重，其余按文献去重`}</p>
     {items.map(({ code, evidence }) => <p key={code}>{code} · 综合分 {evidence?.score}
       {evidence && ` · 字典匹配 ${evidence.lexical}`}
+      {evidence?.objectMatch && " · 技术对象吻合"}
+      {evidence?.methodMatch && " · 技术手段吻合"}
+      {!!evidence?.semanticSample && ` · 语义召回 ${evidence.semanticSample} 篇`}
       {evidence?.similarity !== undefined && ` · 语义相似度 ${evidence.similarity}`}
       {!!sample && ` · 相似样本命中 ${evidence?.support}/${sample}`}</p>)}
     {!!parents.size && <div className="flex flex-wrap items-center gap-1">可选上级分类（按编号前缀匹配）
@@ -72,11 +73,11 @@ export function RecommendationEvidence({ result, selected, disabled, onAdd, init
         {trial.inspected > 0 && `，前 ${trial.inspected} 篇中 ${trial.matched} 篇标题或摘要覆盖全部词组`}</p>)}
       {result.trials.some(row => row.count === 0) && <p>部分组合无命中，可先放宽分类或移除次要条件。</p>}
     </> : !result.refreshing && <p>试检索统计暂不可用。</p>}
-    {!initial && <RecommendationFeedback kind="ipc" offered={items.map(item => item.code)} selected={[...selected]} />}
+    <RecommendationFeedback kind="ipc" offered={items.map(item => item.code)} selected={[...selected]} />
   </details>;
 }
 
-function useRecommendations(body: string) {
+function useRecommendations(body: string, delay = 650) {
   const [result, setResult] = useState<Recommendations | null>(null);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -119,67 +120,35 @@ function useRecommendations(body: string) {
         if (!controller.signal.aborted) setError("IPC 推荐暂不可用，已保留原分类号。");
       }
     }
-    const timer = setTimeout(request, attempt ? 0 : 650);
+    const timer = setTimeout(request, attempt ? 0 : delay);
     return () => { clearTimeout(timer); clearTimeout(poll); controller.abort(); };
-  }, [body, attempt]);
+  }, [body, attempt, delay]);
   const progress = result?.refreshing && result.progress?.total
     ? ` IPC 向量 ${result.progress.ready}/${result.progress.total}，就绪后自动刷新。` : "";
   return { result, error, progress, retry: () => { setError(""); setAttempt(value => value + 1); } };
 }
 
-type RowProps = {
-  selected: string[];
-  disabled: boolean;
-  featureText?: string;
+/** 跟随已确认的关键词挂载，独立于 IPC 标签页。候选只交给草稿，不代替用户勾选。 */
+export function IpcCandidateRequest({ routeId, keyword, featureText, objectMethod, onComplete, onFailure }: {
+  routeId: string;
+  keyword: string;
+  featureText: string;
   objectMethod?: string;
-  onToggle: (code: string, included: boolean) => void;
-};
-
-/** 每个词的请求跟随该行挂载和卸载，增删其他词或选择分类号都不重发。 */
-export function IpcRecommendationRows({ keywords, ...props }: RowProps & { keywords: string[] }) {
-  if (!keywords.length) return null;
-  return (
-    <section aria-label="根据新增关键词推荐 IPC" className="min-w-0 space-y-2 text-sm">
-      <div className="space-y-2 rounded-lg border p-3">
-        {keywords.map(word => <KeywordIpcRow key={JSON.stringify([word, props.featureText, props.objectMethod])} word={word} {...props} />)}
-      </div>
-      {props.selected.length >= 10 && <p className="text-xs text-muted-foreground">最多可选 10 个分类号，取消后可继续添加。</p>}
-    </section>
-  );
-}
-
-function KeywordIpcRow({ word, featureText, objectMethod, selected, disabled, onToggle }: RowProps & { word: string }) {
-  const { result, error, progress, retry } = useRecommendations(JSON.stringify({ keywords: [word], featureText: featureText?.slice(0, 2000), objectMethod }));
-  const codes = new Set(selected.map(normalizeIpc));
-  const warning = result?.warning || (result?.unverified ? "模型推荐，未经字典核实，请核对后使用。" : "");
-  return (
-    <div role="group" aria-label={`${word} 推荐 IPC`}
-      className="grid min-w-0 grid-cols-[minmax(0,min(27%,9rem))_minmax(0,1fr)] items-start gap-2 sm:gap-4">
-      <span className="pt-1.5 font-medium leading-5 [overflow-wrap:anywhere]">{word}</span>
-      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-        {result?.items.map(({ code, description }) => {
-          const included = codes.has(normalizeIpc(code));
-          return (
-            <Button key={code} type="button" size="sm" variant={included ? "default" : "outline"}
-              className="h-auto min-h-8 max-w-full gap-1 px-2 font-mono text-xs whitespace-normal [overflow-wrap:anywhere]"
-              title={description || code} aria-pressed={included}
-              aria-label={included ? `取消推荐分类号 ${code}` : `添加推荐分类号 ${code}`}
-              disabled={disabled || (!included && codes.size >= 10)} onClick={() => onToggle(code, included)}>
-              {included && <Check className="size-3.5" aria-hidden="true" />}{code}
-            </Button>
-          );
-        })}
-        {result && <RecommendationEvidence result={result} selected={codes} disabled={disabled} onAdd={code => onToggle(code, false)} />}
-        {(error || !result?.items.length || warning || progress) && (
-          <div role="status" className="w-full text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">
-            {error || warning || (result ? "没有匹配的 IPC 分类号" : "正在匹配 IPC 分类号…")}{!error && progress}
-            {error && <Button type="button" size="sm" variant="ghost" className="text-primary"
-              disabled={disabled} onClick={retry}>重试推荐</Button>}
-          </div>
-        )}
-      </div>
-    </div>
-  );
+  onComplete: (routeId: string, keyword: string, codes: string[], unverified: boolean) => void;
+  onFailure: (routeId: string, keyword: string) => void;
+}) {
+  const body = JSON.stringify({ keywords: [keyword], featureText: featureText.slice(0, 2000), objectMethod, candidatesOnly: true });
+  const { result, error } = useRecommendations(body, 200);
+  useEffect(() => {
+    if (error && !result?.items.length) {
+      onFailure(routeId, keyword);
+    } else if (result && (!result.refreshing || error || result.items.length)) {
+      // 已有可用候选时立即采用。只有空结果且向量尚在加载时等待就绪。
+      const codes = [...new Set(result.items.map(item => normalizeIpc(item.code)))];
+      onComplete(routeId, keyword, codes, !!result.unverified);
+    }
+  }, [result, error, routeId, keyword, onComplete, onFailure]);
+  return null;
 }
 
 function RecommendationList({ body, selected, disabled, onAdd }: {

@@ -13,8 +13,18 @@ test("预览页一键保存结论、下载 Word 并停留在预览，打开历�
   const page = await browser.newPage({ baseURL: process.env.REPORT_TEST_BASE_URL || "http://localhost:3000" });
   page.setDefaultTimeout(10000);
   const proposalName = "电池温度控制装置";
+  const inputs = [
+    { label: "L1-01", title: "温度传感器", formula: '"温度传感器"', vectorText: "分别采集电池模组进出口的温度并计算温差" },
+    { label: "L1-02", title: "已删除的特征", formula: '"电池"', vectorText: null },
+    { label: "L1-03", title: "根据温差调节冷却液各支路的流量", formula: '"冷却流量"' },
+  ];
+  const formula = inputs.map(input => "(" + input.formula + ")").join(" AND ");
   const state = {
-    disclosure: { inventionName: "初始名称" }, generatedFormula: "电池 AND 温度",
+    disclosure: { inventionName: "初始名称" }, generatedFormula: "已被修改的旧式",
+    manualSearch: { formula, formulaLabels: { features: inputs, formula, connector: "AND" }, keywords: [], ipcCodes: [],
+      exploration: { mode: "hybrid", semanticText: inputs[0].vectorText + "\n" + inputs[2].title,
+        solutionText: "仅供报告比对的交底书原文", ipcPolicy: "strict", ipc: "H01M" } },
+    searchResult: { items: [], total: 51, exploration: { status: "ready", keyword: 39, semantic: 20, both: 8 } },
     evaluationConfirmation: { proposalName, isUsedOnProduct: true, isStandardEssentialPatent: false },
     evaluation: { usageProspect: "高", authorizationProspect: "中", proposalGrade: "B" },
     classifications: [
@@ -67,6 +77,15 @@ test("预览页一键保存结论、下载 Word 并停留在预览，打开历�
     assert.equal(await page.getByRole("heading", { name: "报告已完成" }).count(), 0);
   };
   await verifyPreview();
+  const info = page.getByRole("region", { name: "检索信息", exact: true });
+  const verifySearch = async () => {
+    const content = await info.innerText();
+    for (const text of ["检索式检索", formula, "命中 39 篇", "语义检索", "命中 20 篇", "特征关系 AND",
+      "L1-01", inputs[0].vectorText, "L1-03", inputs[2].title, "共同命中 8 篇，去重后共 51 篇", "H01M"])
+      assert.ok(content.includes(text), text);
+    assert.doesNotMatch(content, /L1-02|已删除的特征|已被修改的旧式|交底书原文/);
+  };
+  await verifySearch();
   const contents = page.getByRole("navigation", { name: "报告目录" });
   const date = page.getByText(/^检索日期/);
   for (const viewport of [{ width: 375, height: 800 }, page.viewportSize()]) {
@@ -75,6 +94,8 @@ test("预览页一键保存结论、下载 Word 并停留在预览，打开历�
     const dateBox = await date.boundingBox();
     assert.ok(navBox.y >= dateBox.y + dateBox.height && navBox.y - dateBox.y - dateBox.height <= 32);
     assert.ok(await contents.evaluate(el => el.scrollWidth <= el.clientWidth));
+    assert.ok(await info.evaluate(el => el.scrollWidth <= el.clientWidth));
+    if (process.env.REPORT_SCREENSHOTS) await info.screenshot({ path: process.env.REPORT_SCREENSHOTS + "/search-" + viewport.width + ".png" });
     assert.deepEqual(await contents.getByRole("button").allTextContents(), ["检索信息", "对比结果", "提案评估", "结论与建议"]);
   }
   for (let i = 0; i < 4; i++) {
@@ -126,12 +147,17 @@ test("预览页一键保存结论、下载 Word 并停留在预览，打开历�
   assert.equal(file.suggestedFilename(), proposalName + ".docx");
   const xml = new AdmZip(await file.path()).readAsText("word/document.xml");
   assert.ok(xml.includes(conclusion));
+  const exported = xml.replace(/<[^>]+>/g, "").replaceAll("&quot;", '"');
+  for (const text of ["检索信息", "检索式检索", formula, "语义检索", "L1-01", inputs[0].vectorText,
+    "L1-03", inputs[2].title, "共同命中 8 篇，去重后共 51 篇"]) assert.ok(exported.includes(text), text);
+  assert.doesNotMatch(exported, /L1-02|已删除的特征|交底书原文|已被修改的旧式/);
   assert.match(xml, /已纳入的温控文献/);
   assert.doesNotMatch(xml, /已排除的电池文献|CN210778873U/);
   assert.ok(!xml.includes(state.conclusion));
 
   await page.reload();
   await verifyPreview();
+  await verifySearch();
   assert.equal(downloads.length, 1);
   rejectDownload = true;
   await button.click();

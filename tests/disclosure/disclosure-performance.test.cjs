@@ -449,6 +449,37 @@ test("总体优化图片工具保留流程图分类，彩色不再被重复的�
  assert.equal(output.imageChecks[0].detection,"passed");assert.equal(output.imageChecks[0].review.status,"passed");
  assert.equal(output.imageChecks[0].imageType,"flowchart");
 });
+test("附图分项回写，批量复用完整结果，失败及手动重试仍调用模型", async () => {
+  const { withFigureProgress } = require("../../src/modules/disclosure/server/services/image-detection/progress.ts");
+  let calls = 0;
+  const { runDisclosureFeature } = adapterWith({
+    "@/modules/disclosure/server/services/image-detection/service": {
+      detectImageProperties: async () => {
+        if (++calls === 2) throw Error("fixture");
+        return { imageType:"flowchart",isWhiteBackground:true,isBlackLines:true,isLineDrawing:true,reason:"清晰",
+          review:{status:"passed",summary:"一致",detectedLabels:[],issues:[]} };
+      },
+    },
+  });
+  const state = stateWithSolution();
+  state.images = [1,2].map(i=>({id:crypto.randomUUID(), name:i+".png", caption:"图"+i, detection:"pending", reason:""}));
+  const png = await require("sharp")({create:{width:120,height:120,channels:3,background:"white"}}).png().toBuffer();
+  const imageAssets = state.images.map(({id})=>({id,mime:"image/png",base64:png.toString("base64")}));
+  const phases=[];
+  const check = imageId => withFigureProgress(async (image, phase)=>{
+    phases.push(phase);
+    if (phase!=="running") Object.assign(state.images.find(item=>item.id===image.id), image);
+  },()=>runDisclosureFeature("images",{state,command:{...command("check-images"),imageId},result:result(),imageAssets}));
+  await check();
+  assert.deepEqual(phases.sort(),["done","failed","running","running"]);
+  await check();
+  assert.equal(calls,3);
+  await check();
+  assert.equal(calls,3);
+  await check(state.images[0].id);
+  assert.equal(calls,4);
+});
+
 function frontendFunctions() {
   const file = ts.createSourceFile(
     "workspace.tsx",
@@ -596,4 +627,27 @@ test("首次处理创建草稿后取消，重试沿用已创建任务而不重�
   assert.equal(sandbox.busy,false);
   await sandbox.run(async current=>current);
   assert.equal(creates,1);
+});
+
+test("问题检测按完整行处理长表，失败批次有说明且已完成批次的提示仍保留", async () => {
+  const state=stateWithSolution();
+  const {updatePastedTables}=require("../../src/modules/disclosure/domain/pasted-tables.ts");
+  const rows=[["工况","结果"],...Array.from({length:140},(_,index)=>["工况"+index,"温度记录".repeat(30)])];
+  updatePastedTables(state,{action:"paste-table",operationId:crypto.randomUUID(),section:"technicalSolution",tableRows:rows.map(row=>row.map(text=>({text,rowSpan:1,columnSpan:1})))});
+  const packets=[];
+  const {runDisclosureFeature}=adapterWith({
+    "@/modules/disclosure/server/services/problem-detection/service":{
+      analyzeDisclosureProblems: async ({technicalSolution})=>{
+        packets.push(technicalSolution);
+        if(technicalSolution.includes("工况139")) throw new Error("fixture");
+        return {text:"第一批发现了需要检查的工况参数。",figureRequirements:[]};
+      }
+    }
+  });
+  const output=await runDisclosureFeature("problems",{state,command:command("check-solution"),result:result()});
+  assert.ok(packets.length>1);
+  assert.ok(packets.every(packet=>packet.includes("C1=工况")&&packet.includes(original)));
+  assert.equal(packets.join("\n").match(/^R\d+\t/gm).length,140);
+  assert.ok(output.issues.some(issue=>issue.message.includes("第一批发现")));
+  assert.ok(output.issues.some(issue=>issue.message.includes("批未完成核查")));
 });

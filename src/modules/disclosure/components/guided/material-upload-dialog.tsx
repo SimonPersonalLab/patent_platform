@@ -1,7 +1,7 @@
 "use client";
 
-import { useRef, useState } from "react";
-import { Paperclip } from "lucide-react";
+import { useId, useRef, useState } from "react";
+import { CloudUpload, Paperclip } from "lucide-react";
 import {
   materialTargets,
   sectionKeys,
@@ -35,8 +35,23 @@ export function MaterialUploadDialog({
 }) {
   const [open, setOpen] = useState(false);
   const [file, setFile] = useState<File>();
+  const [dragging, setDragging] = useState(false);
+  const [fileError, setFileError] = useState("");
   const [selected, setSelected] = useState<MaterialTarget[]>([]);
   const picker = useRef<HTMLInputElement>(null);
+  const fileHint = useId();
+  const chooseFile = (files: FileList | null) => {
+    if (disabled || !files?.length) return;
+    if (files.length !== 1) return setFileError("请一次选择一个文件。");
+    const next = files[0];
+    if (!/\.(docx?|pdf|png|jpe?g)$/i.test(next.name))
+      return setFileError("请选择 DOC、DOCX、PDF、PNG 或 JPEG 文件。");
+    if (!next.size) return setFileError("文件为空，请重新选择。");
+    if (next.size > 10 * 1024 * 1024)
+      return setFileError("文件不能超过 10 MB。");
+    setFileError("");
+    setFile(next);
+  };
   const image = !!file && /\.(png|jpe?g)$/i.test(file.name);
   const filled = (target: MaterialTarget) =>
     target === "images" ? hasImages : !!sections[target].trim();
@@ -79,6 +94,8 @@ export function MaterialUploadDialog({
         setOpen(value);
         if (value) {
           setFile(undefined);
+          setFileError("");
+          setDragging(false);
           setSelected(materialTargets.filter((target) => !filled(target)));
         }
       }}
@@ -98,30 +115,50 @@ export function MaterialUploadDialog({
               : "提取期间将锁定所选字段。未勾选或未提取到的内容保留原文。"}
           </DialogDescription>
         </DialogHeader>
-        <div className="flex min-w-0 items-center gap-3 rounded-lg border border-dashed p-3">
-          <Button
+        <div className="min-w-0 space-y-2">
+          <button
             type="button"
-            size="sm"
-            variant="outline"
+            aria-label={file ? "更换文件" : "选择文件"}
+            aria-describedby={fileHint}
+            disabled={disabled}
+            className={`flex w-full min-w-0 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed px-3 py-4 text-center text-sm transition-colors hover:border-primary hover:bg-accent/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50 [&>*]:pointer-events-none ${
+              dragging ? "border-primary bg-accent" : "border-input"
+            }`}
             onClick={() => picker.current?.click()}
+            onDragOver={(event) => {
+              event.preventDefault();
+              const canDrop = !disabled && event.dataTransfer.types.includes("Files");
+              event.dataTransfer.dropEffect = canDrop ? "copy" : "none";
+              setDragging(canDrop);
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(event) => {
+              event.preventDefault();
+              setDragging(false);
+              chooseFile(event.dataTransfer.files);
+            }}
           >
-            {file ? "更换文件" : "选择文件"}
-          </Button>
+            <CloudUpload className="size-5 text-primary" aria-hidden />
+            <span className="font-medium text-primary">
+              {dragging ? "松开即可选择文件" : file ? "点击更换文件，或拖入新文件" : "点击选择文件，或将文件拖到这里"}
+            </span>
+            <span id={fileHint} aria-live="polite" className="max-w-full break-all text-xs text-muted-foreground">
+              {file?.name ?? "DOC、DOCX、PDF、PNG 或 JPEG，最大 10 MB"}
+            </span>
+          </button>
           <input
             ref={picker}
             type="file"
+            disabled={disabled}
             aria-label="上传交底书材料"
             className="hidden"
             accept=".doc,.docx,.pdf,.png,.jpg,.jpeg"
             onChange={(event) => {
-              const next = event.target.files?.[0];
-              if (next) setFile(next);
+              chooseFile(event.target.files);
               event.target.value = "";
             }}
           />
-          <span className="min-w-0 break-all text-sm text-muted-foreground">
-            {file?.name ?? "DOC、DOCX、PDF、PNG 或 JPEG，最大 10 MB"}
-          </span>
+          {fileError && <p role="alert" className="text-sm text-destructive">{fileError}</p>}
         </div>
         {!image && (
           <fieldset className="min-w-0">

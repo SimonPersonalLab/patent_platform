@@ -736,5 +736,6 @@ test("章节建议需用户确认，核心方案修改后删除旧章节建议",
       ],
     }),
   );
-  assert.equal(changed.suggestions.length, 0);
+  assert.deepEqual(changed.suggestions.map(s => s.content), another.suggestions.map(s => s.content));
+  assert.ok(changed.suggestions.every(s => s.needsReview), "技术方案变动后其他章节的建议应保留并提示复核");
 });

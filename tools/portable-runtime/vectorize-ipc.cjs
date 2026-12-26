@@ -6,21 +6,28 @@ const { pathToFileURL } = require("node:url");
 
 const root = path.resolve(__dirname, "../..");
 const source = path.join(root, "src");
-function loadEnvironment() {
-  const config = {};
+function loadEnvironment(appRoot = root) {
+  const config = {}, sources = {};
   for (const filename of [".env", ".env.local"]) {
-    const file = path.join(root, filename);
-    if (fs.existsSync(file)) Object.assign(config, parseEnv(fs.readFileSync(file, "utf8")));
+    const file = path.join(appRoot, filename);
+    if (!fs.existsSync(file)) continue;
+    const parsed = parseEnv(fs.readFileSync(file, "utf8"));
+    for (const key of Object.keys(parsed)) sources[key] = filename;
+    Object.assign(config, parsed);
   }
-  for (const [key, value] of Object.entries(config)) process.env[key] ??= value;
+  for (const [key, value] of Object.entries(config)) {
+    if (process.env[key] === undefined) process.env[key] = value;
+    else sources[key] = "系统环境";
+  }
+  return sources;
 }
 
-function installResolution() {
-  const portableLinks = path.join(root, "portable-links.json");
+function installResolution(appRoot = root) {
+  const portableLinks = path.join(appRoot, "portable-links.json");
   if (fs.existsSync(portableLinks)) {
-    const { installPortableResolution } = require(path.join(root, "resolve-links.cjs"));
+    const { installPortableResolution } = require(path.join(appRoot, "resolve-links.cjs"));
     const mapping = JSON.parse(fs.readFileSync(portableLinks, "utf8"));
-    installPortableResolution(root, mapping.aliases, mapping.optionalPackages);
+    installPortableResolution(appRoot, mapping.aliases, mapping.optionalPackages);
   }
   return registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -85,4 +92,5 @@ async function main() {
   }
 }
 
-void main();
+module.exports = { loadEnvironment, installResolution };
+if (require.main === module) void main();

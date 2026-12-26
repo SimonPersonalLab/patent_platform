@@ -1,8 +1,6 @@
 import { Pool, PoolConfig } from "pg";
-import { OpenAIEmbeddings } from "@langchain/openai";
+import { getEmbedding, getEmbeddings } from "@/infrastructure/ai/embedding";
 import { Document } from "@langchain/core/documents";
-import { CallbackHandler } from "@langfuse/langchain";
-import { RunnableLambda } from "@langchain/core/runnables";
 
 // 数据库配置
 const poolConfig: PoolConfig = {
@@ -26,24 +24,6 @@ function getPool(): Pool {
   }
   return pool;
 }
-
-const langfuseHandler = new CallbackHandler();
-
-/**
- * 创建 OpenAI Compatible Embedding 模型实例
- * 支持与 Chat 模型独立的 API Key 和 Base URL 配置
- * 优先使用 OPENAI_EMBEDDING_API_KEY / OPENAI_EMBEDDING_BASE_URL,
- * 未配置时回退到 OPENAI_API_KEY / OPENAI_BASE_URL 以保持向后兼容
- */
-const embeddings = new OpenAIEmbeddings({
-  modelName: process.env.OPENAI_EMBEDDING_MODEL,
-  openAIApiKey:
-    process.env.OPENAI_EMBEDDING_API_KEY || process.env.OPENAI_API_KEY,
-  configuration: {
-    baseURL:
-      process.env.OPENAI_EMBEDDING_BASE_URL || process.env.OPENAI_BASE_URL,
-  },
-});
 
 /**
  * IPC 接口定义
@@ -77,9 +57,7 @@ export async function addIPCToVectorStore(ipc: IPC): Promise<string> {
   const client = await getPool().connect();
   try {
     // 生成向量 (仅使用中文描述)
-    const vector = await RunnableLambda.from((text: string) =>
-      embeddings.embedQuery(text),
-    ).invoke(ipc.description_zh, { callbacks: [langfuseHandler] });
+    const vector = await getEmbedding(ipc.description_zh);
 
     // 格式化向量为 pgvector 字符串格式
     const vectorStr = `[${vector.join(",")}]`;
@@ -136,9 +114,7 @@ export async function addIPCsToVectorStore(ipcs: IPC[]): Promise<string[]> {
     const contents = ipcs.map((ipc) => ipc.description_zh);
 
     // 批量生成向量
-    const vectors = await RunnableLambda.from((texts: string[]) =>
-      embeddings.embedDocuments(texts),
-    ).invoke(contents, { callbacks: [langfuseHandler] });
+    const vectors = await getEmbeddings(contents);
 
     const ids: string[] = [];
     const batchSize = 100; // 这里的 batchSize 取决于 PostgreSQL 参数限制和性能权衡
@@ -207,9 +183,7 @@ export async function searchSimilarIPCs(
   const client = await getPool().connect();
   try {
     // 生成查询向量
-    const vector = await RunnableLambda.from((text: string) =>
-      embeddings.embedQuery(text),
-    ).invoke(query, { callbacks: [langfuseHandler] });
+    const vector = await getEmbedding(query);
     const vectorStr = `[${vector.join(",")}]`;
 
     // 构建 SQL

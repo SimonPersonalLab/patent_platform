@@ -1,15 +1,12 @@
 import { figureCaption, normalizeFigureName } from "@/modules/disclosure/domain/figure-names";
-import {
-  imageTextOffset,
-  inlineBodyWithoutDuplicateCaptions,
-} from "@/modules/disclosure/domain/inline-image-layout";
+import { inlineSection } from "@/modules/disclosure/domain/inline-image-layout";
 import {
   sectionKeys,
   sectionLabels,
   type DisclosureTask,
   type SectionKey,
 } from "@/modules/disclosure/contracts";
-import { DisclosureSectionTables } from "../disclosure-section-tables";
+import { MaterialTable } from "../disclosure-section-tables";
 
 /** 交底书成稿预览：正文内联插图，附图说明不重复渲染。 */
 export function DocumentPreview({ task }: { task: DisclosureTask | null }) {
@@ -30,63 +27,31 @@ export function DocumentPreview({ task }: { task: DisclosureTask | null }) {
     );
   };
   const inlinePreview = (section: SectionKey) => {
-    const images = task.state.images.filter(
-      (image) => (image.section || "technicalSolution") === section,
-    );
-    const prepared = inlineBodyWithoutDuplicateCaptions(
-      task.state.sections[section],
-      images,
-    );
-    const text = prepared.text;
+    const { text, items } = inlineSection(task.state, section);
     let start = 0;
-    const parts = prepared.images
-      .map((image) => {
-        const index = task.state.images.findIndex((item) => item.id === image.id);
-        return { index, offset: imageTextOffset(image, index, text) };
-      })
-      .sort((a, b) => a.offset - b.offset)
-      .map((item) => {
-        const fragment = text.slice(start, item.offset);
-        start = item.offset;
-        return (
-          <div key={task.state.images[item.index].id}>
-            <p className="whitespace-pre-wrap break-words text-sm leading-7">
-              {fragment}
-            </p>
-            {previewImage(item.index)}
-          </div>
-        );
-      });
+    const parts = items.map((item) => {
+      const fragment = text.slice(start, item.offset);
+      start = item.offset;
+      return (
+        <div key={"table" in item ? item.table.id : task.state.images[item.index].id}>
+          <p className="whitespace-pre-wrap break-words text-sm leading-7">{fragment}</p>
+          {"table" in item ? <MaterialTable table={item.table} /> : previewImage(item.index)}
+        </div>
+      );
+    });
     return (
       <>
         {parts}
-        <p className="whitespace-pre-wrap break-words text-sm leading-7">
-          {text.slice(start)}
-        </p>
+        <p className="whitespace-pre-wrap break-words text-sm leading-7">{text.slice(start)}</p>
       </>
     );
   };
   return (
-    <article
-      className="space-y-6 rounded-xl border bg-card p-4 sm:p-6"
-      aria-label="交底书文档预览"
-    >
+    <article className="space-y-6 rounded-xl border bg-card p-4 sm:p-6" aria-label="交底书文档预览">
       {sectionKeys.map((field) => (
         <section key={field}>
           <h3 className="mb-2 text-sm font-semibold">{sectionLabels[field]}</h3>
-          {["technicalSolution", "techBackground"].includes(field) ? (
-            inlinePreview(field)
-          ) : (
-            <p className="whitespace-pre-wrap break-words text-sm leading-7">
-              {
-                inlineBodyWithoutDuplicateCaptions(
-                  task.state.sections[field],
-                  task.state.images,
-                ).text
-              }
-            </p>
-          )}
-          <DisclosureSectionTables state={task.state} section={field} />
+          {inlinePreview(field)}
         </section>
       ))}
       {!!task.state.keywords?.length && (

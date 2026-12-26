@@ -55,7 +55,9 @@ test("逐方案结果为空时显示待复核候选，有方案结果时不重�
   visit(source);
   assert.ok(condition);
   const visible = state => vm.runInNewContext(`const targetAnalysisRows = ${targetRows}; const hasTargetAnalysisResults = ${hasResults}; ${condition}`,
-    { classifications: [{ patent: { id: "D1" } }], targetAnalyses: state.agentTargetClassifications?.outputs, analysis: { state } });
+    { classifications: [{ patent: { id: "D1" } }], targetAnalyses: state.agentTargetClassifications?.outputs, analysis: { state },
+      needsConfirmation: require("../../src/modules/report/domain/manual-target-categories.ts").needsSchemeConfirmation(state),
+      hasManualScopes: state.agentTargetClassifications?.outputs.some(output => output.manualScope) });
   assert.equal(visible({}), true);
   assert.equal(visible({ agentTargetClassifications: { outputs: [{ targetId: "T1", results: [{ documentId: "D1", classification: { category: "X" } }] }], pendingParts: [] } }), false);
   assert.equal(visible({ agentTargetClassifications: { evidenceOnly: true, outputs: [{ targetId: "T1", results: [{ documentId: "D1", classification: { category: "X" } }] }], pendingParts: [] } }), true);

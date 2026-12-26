@@ -10,6 +10,13 @@ import tarfile
 BUILD = pathlib.Path(".next")
 SOURCE_PATHS = (
     "app", "src", "public", "assets", "tools/portable-runtime",
+    "tune-all.cmd", "compare-associations.cmd", "tune-recommendations.cmd", "check-recommendations.cmd", "rebuild-ipc-vectors.cmd", "build-ipc-vectors.cmd",
+    *(f"tools/recommendation-eval/{file}" for file in (
+        "all.cjs", "all-report.cjs", "ALL.md", "association.cjs", "association-store.cjs", "association-schema.sql", "association-compare.cjs", "association-report.cjs", "ASSOCIATION.md",
+        "pipeline.cjs", "pipeline-data.cjs", "pipeline-model.cjs", "pipeline-score.cjs", "pipeline-report.cjs", "PIPELINE.md",
+        "README.md", "keywords.json", "tune.cjs", "runtime.cjs", "samples.cjs",
+        "optimize.cjs", "report.cjs", "ipc-check.cjs", "ipc-cache.cjs", "rebuild-ipc.cjs", "evaluate.cjs", "smoke.json", "context.json",
+    )),
     "package.json", "pnpm-lock.yaml", ".env.example", "package-windows.cmd",
     "next.config.mjs", "next-env.d.ts", "tsconfig.json", "postcss.config.mjs",
     "instrumentation.ts", "components.json",
@@ -96,7 +103,9 @@ require("next/dist/server/lib/start-server").startServer({
                 if mode == "Update" else
                 "解压到空目录。将测试机原有的 .env 复制到解压根目录，再运行 start.cmd。"
             )
-            add_text(archive, "更新说明.txt", instructions + "\n")
+            add_text(archive, "更新说明.txt", instructions + "\n"
+                     "关键词和 IPC 复测请双击 tune-recommendations.cmd，应用权重后重启平台。"
+                     "详情见 tools/recommendation-eval/README.md。\n")
         with tarfile.open(partial) as check:
             if check.extractfile(".next/BUILD_ID").read().decode().strip() != build_id:
                 raise ValueError("包内构建编号校验失败")

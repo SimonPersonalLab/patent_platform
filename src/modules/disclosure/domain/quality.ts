@@ -1,6 +1,8 @@
+import { isSolutionFinding, requiredFigureIssues, savedSolutionIssues, solutionTableIds } from "./solution-findings";
 import { imageDetectionFeedback } from "./image-detection-feedback";
 import { normalizeFigureName } from "./figure-names";
 import { formatProblemFinding } from "./grounded-problems";
+import { chapterTables, tableClaimIssues, tablePercentages } from "./table-evidence";
 import { unsupportedPercentages } from "./quantity-evidence";
 import {
   MAX_DISCLOSURE_ISSUES,
@@ -29,15 +31,14 @@ export function checkDisclosure(
   state: DisclosureState,
 ): DisclosureState["issues"] {
   const issues: DisclosureState["issues"] = [];
-  // 旧版本仅存储在 issues 中；首次保存时仍保留已存在的模型检测结果。
-  issues.push(...(state.problemDetection?.issues ?? state.issues.filter((issue) => issue.message.startsWith("方案问题检测："))));
+  issues.push(...savedSolutionIssues(state));
   if (state.materialExtractionIssue) issues.push(state.materialExtractionIssue);
-  const assessment = inspectTechnicalSolution(getUserTechnicalSolution(state));
-  if (!assessment.ready)
+  const original = getUserTechnicalSolution(state);
+  if (!original.trim())
     issues.push({
       section: "technicalSolution",
       severity: "error",
-      message: assessment.message,
+      message: inspectTechnicalSolution(original).message,
     });
   for (const section of [
     "inventionName",
@@ -61,7 +62,11 @@ export function checkDisclosure(
         severity: "warning",
         message: "本章节含待补充、待确认或待验证内容",
       });
-    for (const value of unsupportedPercentages(text, evidence)) {
+    const tables = text && ["techBackground","technicalSolution","beneficialEffects","protectionPoints"].includes(section)
+      ? chapterTables(state, section) : [];
+    for (const message of tableClaimIssues(tables, text))
+      issues.push({section, severity: "warning", message: "附表核对：" + message});
+    for (const value of unsupportedPercentages(text, evidence + "\n" + tablePercentages(tables))) {
         issues.push({
           section,
           severity: "error",
@@ -69,6 +74,20 @@ export function checkDisclosure(
         });
     }
   }
+  issues.push(...imageIssues(state));
+  for (const impact of state.sectionImpacts) {
+    if (impact.affectedSection === "technicalSolution") continue;
+    issues.push({
+      section: impact.affectedSection,
+      severity: "warning",
+      message: impact.reason,
+    });
+  }
+  return issues;
+}
+
+function imageIssues(state: DisclosureState) {
+  const issues: DisclosureState["issues"] = [];
   for (const [index, image] of state.images.entries()) {
     if (image.detection !== "passed")
       issues.push({
@@ -105,40 +124,16 @@ export function checkDisclosure(
           message: `图${index + 1}图文核验：${imageDetectionFeedback(message)}`,
         });
   }
-  if (state.problemDetection?.sections.technicalSolution === state.sections.technicalSolution) {
-    const images = state.images;
-    for (const { type, quote } of state.problemDetection.figureRequirements ?? []) {
-      if (images.some(image => image.imageType === type && image.detection === "passed")) continue;
-      const kind = type === "engineering" ? "工程结构图" : "流程图";
-      const name = type === "engineering" ? "白底黑线的工程结构图" : "清晰的流程图";
-      const details = type === "engineering" ? "标注关键部件及装配或连接关系" : "标明主要步骤、分支条件或数据流向";
-      const unclassified = images.some(image => !image.imageType || image.imageType === "unknown");
-      const matchingType = images.some(image => image.imageType === type);
-      const gap = !images.length ? "当前未上传附图"
-        : unclassified ? `已有附图中尚未确认有合格的${kind}，请完成图片检测或核对图形类型`
-        : matchingType ? `已有${kind}未通过格式检测`
-        : `已上传的附图缺少${kind}`;
-      issues.push({
-        section: "technicalSolution",
-        severity: "warning",
-        message: formatProblemFinding({
-          type: unclassified ? "附图待核查" : matchingType ? "附图格式" : "附图缺失",
-          problem: `${gap}。`,
-          suggestion: `请补充或确认${name}，${details}。`,
-          quote,
-        }),
-      });
-    }
-  }
-  for (const impact of state.sectionImpacts) {
-    if (impact.affectedSection === "technicalSolution") continue;
-    issues.push({
-      section: impact.affectedSection,
-      severity: "warning",
-      message: impact.reason,
-    });
-  }
-  return issues;
+  return [...issues, ...requiredFigureIssues(state)];
+}
+
+function applyImageChecks(state: DisclosureState, result: ModelResult, imageId?: string) {
+  if (!result.imageChecks) return;
+  state.images = state.images.map(image => {
+    if (imageId && image.id !== imageId) return image;
+    const checked = result.imageChecks?.find(item => item.id === image.id);
+    return checked ? { ...image, ...checked } : image;
+  });
 }
 
 export function applyModelResult(
@@ -146,6 +141,30 @@ export function applyModelResult(
   result: ModelResult,
   command: DisclosureCommand,
 ): DisclosureState {
+  // 单独操作只回写本次负责的内容，避免空的模型字段重置其他工具的结果。
+  if (command.action === "explain-terms" || command.action === "check-images" ||
+      (command.action === "check" && state.writingStep === 4)) {
+    const next = structuredClone(state);
+    if (command.action === "explain-terms") {
+      if (result.keywords) next.keywords = result.keywords;
+    } else if (command.action === "check-images") {
+      const oldImages = new Set(imageIssues(state).map(issue => issue.message));
+      applyImageChecks(next, result, command.imageId);
+      next.issues = [
+        ...next.issues.filter(issue => issue.section !== "technicalSolution" || !oldImages.has(issue.message)),
+        ...imageIssues(next),
+      ].slice(0, MAX_DISCLOSURE_ISSUES);
+    } else {
+      const isLogicIssue = (issue: DisclosureState["issues"][number]) => issue.message.startsWith("章节逻辑核查：");
+      next.issues = [
+        ...next.issues.filter(issue => !isLogicIssue(issue)),
+        ...result.issues.filter(isLogicIssue),
+      ].slice(0, MAX_DISCLOSURE_ISSUES);
+    }
+    next.messages.push({ role: "assistant", id: command.operationId, text: result.reply });
+    return next;
+  }
+
   const next = applyExtractedUserChapters(
     command.action === "message" || command.action === "draft"
       ? applyExtractedUserSolution(state, result)
@@ -156,12 +175,12 @@ export function applyModelResult(
     next.materialExtractionIssue = result.materialExtractionIssue;
   if (result.backgroundProblemDetection)
     next.backgroundProblemDetection = result.backgroundProblemDetection;
-  if (result.keywords) next.keywords = result.keywords;
-  if (result.imageChecks)
-    next.images = next.images.map((image) => {
-      const checked = result.imageChecks?.find((item) => item.id === image.id);
-      return checked ? { ...image, ...checked } : image;
-    });
+  const comprehensive = command.action === "optimize-solution" && command.solutionScope !== "text";
+  if (comprehensive || command.action === "draft" || command.action === "message") {
+    if (result.keywords) next.keywords = result.keywords;
+  }
+  if (command.action === "check-solution" || comprehensive)
+    applyImageChecks(next, result);
   // 逐字引文校验，模型推断不能伪装成来源事实。
   next.facts = result.facts.filter((fact) =>
     next.sources.some(
@@ -182,9 +201,8 @@ export function applyModelResult(
           : command.action === "optimize-solution"
             ? ["technicalSolution"]
             : [];
-  const standaloneCheck = command.action === "explain-terms" || command.action === "check-images";
-  if (!standaloneCheck) next.suggestions =
-    command.action === "check"
+  next.suggestions =
+    command.action === "check" || command.action === "check-solution"
       ? next.suggestions.filter(
           (patch) =>
             patch.section !== "technicalSolution" ||
@@ -199,7 +217,7 @@ export function applyModelResult(
             (patch) => !targetSections.includes(patch.section),
           )
         : [];
-  if (command.action !== "check") {
+  if (command.action !== "check" && command.action !== "check-solution") {
     const directImpacts: DisclosureState["sectionImpacts"] = [];
     const suggestedImpacts: DisclosureState["sectionImpacts"] = [];
     const reviewedSections = new Set<
@@ -268,7 +286,13 @@ export function applyModelResult(
         .map((source) => source.text)
         .join("\n")
         .replace(/\s/g, "");
-      const unsupported = unsupportedPercentages(patch.content, sourceText);
+      const tables = chapterTables(next, patch.section);
+      const conflict = tableClaimIssues(tables, patch.content)[0];
+      if (conflict) {
+        result.issues.push({ section: patch.section, severity: "warning", message: "附表核对未通过，已保留原稿。" + conflict });
+        continue;
+      }
+      const unsupported = unsupportedPercentages(patch.content, sourceText + "\n" + tablePercentages(tables));
       if (unsupported.length) {
         // 不把无来源的提升比例写入初稿或建议。
         result.issues.push({
@@ -309,27 +333,30 @@ export function applyModelResult(
       [...directImpacts, ...suggestedImpacts],
     );
   }
-  if (["check", "check-solution", "optimize-solution"].includes(command.action) && !result.issues.some((issue) => issue.message.includes("问题检测工具暂未完成"))) {
-    const previous = state.problemDetection;
+  // 只有主动复检全部成功，才能用本次结果（含零条问题）替换上一版。
+  if (command.action === "optimize-solution" && getUserTechnicalSolution(state).trim() &&
+      !result.issues.some(issue => issue.message.startsWith("问题检测工具暂未完成"))) {
     next.problemDetection = {
-      issues: result.issues.filter((issue) => issue.message.startsWith("方案问题检测：")).slice(0, 40),
+      issues: result.issues.filter(isSolutionFinding).slice(0, 40),
       sections: { ...state.sections },
-      figureRequirements: result.figureRequirements ??
-        (previous?.sections.technicalSolution === state.sections.technicalSolution ? previous.figureRequirements : undefined),
+      tableIds: solutionTableIds(state),
+      figureRequirements: result.figureRequirements,
     };
   }
   const checks = checkDisclosure(next);
   const solutionAssessment = inspectTechnicalSolution(
     getUserTechnicalSolution(next),
   );
-  if (!solutionAssessment.ready)
+  const promptForSolution = !solutionAssessment.ready &&
+    command.action !== "optimize-solution" && command.action !== "check-solution" && command.action !== "check";
+  if (promptForSolution)
     next.questions = [
       "请填写并保存核心技术方案：具体组成或输入、实现步骤或连接关系、输出或执行方式是什么？",
       ...next.questions,
     ]
       .filter((question, index, all) => all.indexOf(question) === index)
       .slice(0, 3);
-  next.issues = [...checks, ...result.issues]
+  next.issues = [...checks, ...result.issues.filter(issue => !isSolutionFinding(issue))]
     .filter(
       (issue, index, all) =>
         all.findIndex(
@@ -350,7 +377,7 @@ export function applyModelResult(
   next.messages.push({
     role: "assistant",
     id: command.operationId,
-    text: !standaloneCheck && !solutionAssessment.ready && command.section !== "techBackground" && command.action !== "generate-background" ? solutionAssessment.message : result.reply,
+    text: promptForSolution && command.section !== "techBackground" && command.action !== "generate-background" ? solutionAssessment.message : result.reply,
   });
   return next;
 }

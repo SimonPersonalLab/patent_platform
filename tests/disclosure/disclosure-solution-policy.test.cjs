@@ -109,17 +109,71 @@ test("章节联动提醒不作为技术方案检测问题，历史提醒也能�
   assert.equal(isSectionImpactReminder("方案问题检测：采集范围未说明"), false);
   assert.ok(state.sectionImpacts.length > 0, "保留原有章节关联记录");
 });
-test("问题检测随保存保留，复检成功后更新，失败时保留旧结果", () => {
+test("只有问题检测与优化成功后才替换原结果，部分失败时不混入本轮问题", () => {
   const state = stateWithSolution();
   const issue = { section: "technicalSolution", severity: "warning", message: "方案问题检测：需要补充条件" };
-  const checked = applyModelResult(state, { ...result(), issues: [issue] }, command("check-solution"));
+  const updated = { ...issue, message: "方案问题检测：尚未说明控制范围" };
+  const checked = applyModelResult(state, { ...result(), issues: [issue] }, command("optimize-solution"));
   assert.deepEqual(checked.problemDetection.issues, [issue]);
   assert.ok(checkDisclosure(checked).some(item => item.message === issue.message));
-  const failed = applyModelResult(checked, { ...result(), issues: [{ section: "technicalSolution", severity: "warning", message: "问题检测工具暂未完成，已保留当前文稿，可稍后重新生成或检查。" }] }, command("check"));
-  assert.deepEqual(failed.problemDetection.issues, [issue]);
-  const rechecked = applyModelResult(failed, result(), command("check"));
-  assert.deepEqual(rechecked.problemDetection.issues, []);
+  for (const action of ["check-solution", "check", "draft"]) {
+    const other = applyModelResult(checked, { ...result(), issues: [updated] }, command(action));
+    assert.deepEqual(other.problemDetection, checked.problemDetection);
+    assert.ok(!other.issues.some(item => item.message === updated.message));
+  }
+  const failure = { ...issue, message: "问题检测工具暂未完成：附表第 2 批未完成核查。" };
+  const failed = applyModelResult(checked, { ...result(), issues: [updated, failure] }, command("optimize-solution"));
+  assert.deepEqual(failed.problemDetection, checked.problemDetection);
+  assert.ok(failed.issues.some(item => item.message === failure.message));
+  assert.ok(!failed.issues.some(item => item.message === updated.message));
+  const rechecked = applyModelResult(failed, { ...result(), issues: [updated] }, command("optimize-solution"));
+  assert.deepEqual(rechecked.problemDetection.issues, [updated]);
   assert.ok(!checkDisclosure(rechecked).some(item => item.message === issue.message));
+  const clean = applyModelResult(rechecked, result(), command("optimize-solution"));
+  assert.deepEqual(clean.problemDetection.issues, []);
+  assert.ok(!checkDisclosure(clean).some(item => item.message.startsWith("方案问题检测：")));
+});
+
+test("术语、单图、生成文档的章节核查分别更新自己的内容，短方案不自动提醒空泛", () => {
+  const state = stateWithSolution("提升效率");
+  const issue = { section: "technicalSolution", severity: "warning", message: "方案问题检测：需要补充条件" };
+  const logic = { ...issue, message: "章节逻辑核查：请核对阀门编号。" };
+  state.problemDetection = { sections: { ...state.sections }, issues: [issue] };
+  state.issues = [issue, logic];
+  state.questions = ["上次的问题"];
+  state.suggestions = [{ section: "technicalSolution", content: original, reason: "旧建议" }];
+  state.images = ["主泵", "阀体"].map(caption => ({ id: crypto.randomUUID(), caption, detection: "pending", reason: "" }));
+  const keywords = [{ term: "效率", definition: "输出量与输入量的比值。" }];
+  const imageChecks = state.images.map(image => ({ id: image.id, detection: "passed", reason: "合格" }));
+  const output = { ...result(), keywords, imageChecks, issues: [], reply: "术语提取完成" };
+  const terms = applyModelResult(state, output, command("explain-terms"));
+  assert.deepEqual(terms, { ...state, keywords, messages: terms.messages });
+  assert.equal(terms.messages.at(-1).text, output.reply);
+  assert.ok(!checkDisclosure(terms).some(item => item.message.includes("空泛")));
+  const images = applyModelResult(terms, { ...output, keywords: [] }, command("check-images", { imageId: state.images[0].id }));
+  assert.equal(images.images[0].detection, "passed");
+  assert.deepEqual(images.images[1], state.images[1]);
+  assert.deepEqual(images.keywords, keywords);
+  assert.ok(images.issues.some(item => item.message === logic.message));
+  images.writingStep = 4;
+  const document = applyModelResult(images, { ...result(), reply: "章节逻辑核查完成" }, command("check"));
+  assert.equal(document.messages.at(-1).text, "章节逻辑核查完成");
+  assert.ok(!document.issues.some(item => item.message === logic.message));
+  assert.deepEqual(document.problemDetection, state.problemDetection);
+  assert.deepEqual(document.questions, state.questions);
+  assert.deepEqual(document.suggestions, state.suggestions);
+  assert.deepEqual(document.keywords, keywords);
+  assert.deepEqual(document.images, images.images);
+});
+
+test("旧版本的方案检测记录随编辑和保存保留，仅显示方案检测项", () => {
+  const { savedSolutionIssues } = require("../../src/modules/disclosure/domain/solution-findings.ts");
+  const state = stateWithSolution();
+  const issue = { section: "technicalSolution", severity: "warning", message: "方案问题检测：需要补充条件" };
+  state.issues = [issue, { ...issue, message: "核心技术方案较空泛，请补充具体实现步骤或连接关系。" }];
+  state.sections.technicalSolution = "";
+  state.issues = checkDisclosure(state);
+  assert.deepEqual(savedSolutionIssues(state), [issue]);
 });
 function loadMocked(path, mocks) {
   const filename = require.resolve(path);
@@ -283,6 +337,14 @@ test("主智能体仅编排工具，缺少用户方案时停止，正文全部�
         calls.push(feature);
         if (feature === "images") receivedImageAssets = input.imageAssets;
         const next = structuredClone(input.result);
+        if (input.command.action === "optimize-solution" && input.state.solutionBlocks?.length === 40) {
+          if (feature === "polish")
+            next.issues = input.state.solutionBlocks.map(block => ({
+              section: "technicalSolution", severity: "warning", message: block.id + " 语言优化未完成",
+            }));
+          if (feature === "problems")
+            next.issues.push({ section: "technicalSolution", severity: "warning", message: "问题检测工具暂未完成：请重试。" });
+        }
         if (feature === "materials") {
           const source = input.state.sources.find(
             (source) => source.text === original,
@@ -451,6 +513,10 @@ test("主智能体仅编排工具，缺少用户方案时停止，正文全部�
     ["generateDisclosureBenefitsTool", "generateDisclosureProtectionTool"],
   );
   assert.deepEqual(
+    agent.planDisclosureTools(command("optimize-solution", { solutionScope: "text" })).tools,
+    ["polishDisclosureSolutionTool", "detectDisclosureProblemsTool"],
+  );
+  assert.deepEqual(
     agent.planDisclosureTools(command("optimize-solution")).tools,
     [
       "polishDisclosureSolutionTool",
@@ -470,6 +536,16 @@ test("主智能体仅编排工具，缺少用户方案时停止，正文全部�
     ["polish", "problems", "images", "terms"],
     "优化或核心方案警告不应截断检测工具链",
   );
+  const multi = stateWithSolution();
+  multi.solutionBlocks = Array.from({ length: 40 }, (_, index) => ({ id: "block" + index, content: original }));
+  multi.sections.technicalSolution = multi.sources[0].text = multi.solutionBlocks.map(block => block.content).join("\n");
+  multi.problemDetection = {
+    sections: { ...multi.sections },
+    issues: [{ section: "technicalSolution", severity: "warning", message: "方案问题检测：上次提出的问题" }],
+  };
+  const failed = await run(multi, command("optimize-solution"));
+  assert.deepEqual(failed.problemDetection, multi.problemDetection);
+  assert.ok(failed.issues.some(item => item.message.startsWith("问题检测工具暂未完成")));
   const imageInput = [
     { id: crypto.randomUUID(), mime: "image/png", base64: "test" },
   ];
@@ -930,7 +1006,7 @@ test("分步服务：章节需用户原稿和方案，仅显式优化；分栏�
               { term: "温度传感器", explanation: "测温器件" },
               { term: "虚构部件", explanation: "不应保留" },
               { term: "AI", explanation: "不应采用的自动释义" },
-              { term: "NTC", explanation: "不应自动填写" },
+              { term: "NTC", explanation: "在本方案中用于辅助控制。" },
               { term: "APP", explanation: "通用词不提取" },
               { term: "GPU", explanation: "不在原文" },
             ],
@@ -1074,7 +1150,9 @@ test("分步服务：章节需用户原稿和方案，仅显式优化；分栏�
   });
   assert.deepEqual(optimized.keywords, [
     { term: "已有术语", definition: "工程师填写" },
-    { term: "NTC", definition: "" },
+    { term: "CNN", definition: "" },
+    { term: "RNN", definition: "" },
+    { term: "NTC", definition: "在本方案中用于辅助控制。" },
   ]);
   const manualState = {
     ...state,
@@ -1084,7 +1162,11 @@ test("分步服务：章节需用户原稿和方案，仅显式优化；分栏�
   const extract = command("explain-terms");
   const terms = await runDisclosureFeature("terms", { state: manualState, command: extract, result: result() });
   assert.equal(calls.findLast(([name]) => name === "terms")[1].includeTechnicalTerms, true);
-  assert.deepEqual(terms.keywords, [...manualState.keywords, { term: "温度传感器", definition: "" }]);
+  assert.deepEqual(terms.keywords, [...manualState.keywords, { term: "温度传感器", definition: "测温器件" }]);
+  assert.match(terms.reply, /已填入参考释义/);
+  const manualBlank = { ...manualState, keywords: [...manualState.keywords, { term: "温度传感器", definition: "" }] };
+  const preserved = await runDisclosureFeature("terms", { state: manualBlank, command: extract, result: result() });
+  assert.deepEqual(preserved.keywords, manualBlank.keywords);
   const extracted = applyModelResult(manualState, terms, extract);
   assert.match(extracted.messages.at(-1).text, /新增 1 个术语/);
   assert.deepEqual(extracted.suggestions, [savedSuggestion]);

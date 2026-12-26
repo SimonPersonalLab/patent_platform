@@ -96,7 +96,9 @@ test("单个技术特征可选择两组关键词共同检索，保留同义词�
   }] };
   const view = picker(context, { plan: single });
   assert.deepEqual(view().boxes.map(box => box.checked), [true, true, true, true]);
-  view().button("激光雷达 AND IMU").onClick();
+  assert.equal(view().button("推荐组合"), undefined);
+  assert.equal(view().button("激光雷达 AND IMU"), undefined);
+  for (const index of [0, 3]) view().boxes[index].onChange({ target: { checked: false } });
   assert.deepEqual(view().boxes.map(box => box.checked), [false, true, true, false]);
   view().button("确认").onClick();
   assert.equal(view().confirmed[0], '((("激光雷达" OR "LiDAR") AND "IMU") AND (G01S OR G01C))');

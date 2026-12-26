@@ -1,8 +1,18 @@
 import { OpenAIEmbeddings } from "@langchain/openai";
 import { CallbackHandler } from "@langfuse/langchain";
 import { RunnableLambda } from "@langchain/core/runnables";
+import { embedTokenHubTexts, isTokenHubVL } from "./tokenhub-embedding";
 
 const langfuseHandler = new CallbackHandler();
+
+function tokenHubVectors(texts: string[]) {
+  const model = process.env.OPENAI_EMBEDDING_MODEL || "";
+  const base = process.env.OPENAI_EMBEDDING_BASE_URL || process.env.OPENAI_BASE_URL || "";
+  if (!isTokenHubVL(model, base)) return;
+  const key = process.env.OPENAI_EMBEDDING_API_KEY;
+  if (!key) throw new Error("缺少腾讯向量服务密钥");
+  return embedTokenHubTexts(texts, { model, base, key });
+}
 
 /**
  * 创建 OpenAI Compatible Embedding 模型实例
@@ -27,6 +37,8 @@ const embeddings = new OpenAIEmbeddings({
  */
 export async function getEmbedding(text: string): Promise<number[]> {
   try {
+    const vectors = tokenHubVectors([text]);
+    if (vectors) return (await vectors)[0];
     return await RunnableLambda.from((t: string) =>
       embeddings.embedQuery(t),
     ).invoke(text, { callbacks: [langfuseHandler] });
@@ -43,6 +55,8 @@ export async function getEmbedding(text: string): Promise<number[]> {
  */
 export async function getEmbeddings(texts: string[]): Promise<number[][]> {
   try {
+    const vectors = tokenHubVectors(texts);
+    if (vectors) return await vectors;
     return await RunnableLambda.from((t: string[]) =>
       embeddings.embedDocuments(t),
     ).invoke(texts, { callbacks: [langfuseHandler] });

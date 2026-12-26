@@ -12,7 +12,7 @@ test("公开号规范化、校验、查重和查库结果", async () => {
   for (const bad of ["CN", "CN123U", "CN210A34567", "210576040U", "CN1234567890123"]) {
     assert.match(publicationIssue([bad]), /格式/);
   }
-  assert.match(publicationIssue(values, [], 9), /10 篇/);
+  assert.equal(publicationIssue(values, Array.from({ length: 10 }, (_, i) => ({ docNumber: String(210576100 + i), kind: "U" }))), null);
   assert.match(publicationIssue(values, [{ docNumber: "210576040", kind: "U" }]), /重复/);
   assert.match(publicationIssue([...values, values[0]]), /重复/);
   const item = { docNumber: "210576040", kind: "U", title: "电池盖", pubDate: "2020-05-19" };

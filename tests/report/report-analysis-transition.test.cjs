@@ -23,6 +23,8 @@ test("进入或恢复选篇步骤不会自动分析，只有报告材料页确�
   const requests = [], tabs = [], materials = [];
   const bring = find(source, node => ts.isVariableDeclaration(node) && node.name.getText(source) === "bringToReport").initializer;
   const context = { resume: (...args) => requests.push(args), chooseTool: tab => tabs.push(tab), uploadedReferences: [],
+    selectionItems: [{ id: "D2", docNumber: "212485369", kind: "U" }], publications: [], picked: [],
+    patentNumberForAnalysis: (number, kind) => number + kind, setPublications: items => assert.equal(items.length, 0),
     selection: ["D2"], searchTask: {id:"search"}, setMaterialTask: value => materials.push(value.id), setMaterialIds: ids => materials.push(...ids),
     reportSolution: () => "", setReportView: view => materials.push(view), isSelection: true, materialTask: { id: "search" }, selected: [{ id: "D2" }], solution: "某项技术方案的内容用于当前已选专利文献的比对。", fixedSolution: true };
   const action = find(source, node => ts.isVariableDeclaration(node) && node.name.getText(source) === "submitMaterials").initializer;

@@ -1,72 +1,113 @@
 "use client";
 
-import { filterResultSources, methodLabels, type ResultFilter, type ResultSource } from "../domain/result-sources";
+import type { ExplorationSnapshot, Passage } from "@/modules/patent-search/contracts/exploration";
+import type { ReactNode } from "react";
+import { formulaTypeLabels, formulaTypes, type FormulaType } from "@/modules/patent-search/domain/formula-set";
+import { X } from "lucide-react";
+import { filterResultSources, type ResultFilter, type ResultSource } from "../domain/result-sources";
 
-const short = (text: string) => text.length > 50 ? text.slice(0, 49) + "…" : text;
-const selectClass = "h-9 min-w-0 w-full rounded-lg border bg-card px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60";
-
-export function ResultSourceFilter({ sources, value, onChange, disabled }: {
+export type SourceControls = {
   sources: ResultSource[];
   value: ResultFilter;
-  disabled?: boolean;
   onChange: (filter: ResultFilter) => void;
-}) {
-  if (sources.length < 2) return null;
-  const methods = [...new Set(sources.map(source => source.method))];
-  const features = new Map(sources.filter(source => source.featureId).map(source => [source.featureId!, source]));
-  const separateFeatures = features.size > 1 && features.size < sources.length;
-  const options = filterResultSources(sources, { method: value.method, featureId: value.featureId });
-  const selected = options.find(source => source.id === value.routeId);
-  const reset = Boolean(value.method || value.featureId || value.routeId);
-  return (
-    <div role="group" aria-label="按检索来源筛选" className="min-w-0 space-y-2.5 text-sm">
-      <div className="flex min-w-0 flex-wrap items-end gap-3">
-        {methods.length > 1 && <label className="min-w-0 flex-[1_1_9rem] space-y-1">
-          <span className="block text-xs text-muted-foreground">检索方式</span>
-          <select className={selectClass} value={value.method ?? ""} disabled={disabled}
-            onChange={event => onChange({ method: event.target.value as ResultFilter["method"] || undefined })}>
-            <option value="">全部方式</option>
-            {methods.map(method => <option key={method} value={method}>{methodLabels[method]}</option>)}
-          </select>
-        </label>}
-        {separateFeatures && <label className="min-w-0 flex-[2_1_12rem] space-y-1">
-          <span className="block text-xs text-muted-foreground">技术特征</span>
-          <select className={selectClass} value={value.featureId ?? ""} disabled={disabled}
-            onChange={event => onChange({ method: value.method, featureId: event.target.value || undefined })}>
-            <option value="">全部特征</option>
-            {[...features].filter(([id]) => sources.some(source => source.featureId === id && (!value.method || source.method === value.method)))
-              .map(([id, source]) => <option key={id} value={id}>{source.label} {short(source.title)}</option>)}
-          </select>
-        </label>}
-        {sources.some(source => source.label) && <label className="min-w-0 flex-[3_1_16rem] space-y-1">
-          <span className="block text-xs text-muted-foreground">{!separateFeatures && features.size ? "技术特征与检索式" : "检索式"}</span>
-          <select className={selectClass} value={value.routeId ?? ""} disabled={disabled}
-            onChange={event => onChange({ ...value, routeId: event.target.value || undefined })}>
-            <option value="">全部检索式</option>
-            {options.map(source => <option key={source.id} value={source.id}>
-              {source.label} {short(source.title)} {short(source.formula || methodLabels[source.method])}
-            </option>)}
-          </select>
-        </label>}
-        {reset && <button type="button" disabled={disabled} className="h-9 text-sm font-medium text-primary hover:underline disabled:opacity-60"
-          onClick={() => onChange({})}>清除来源筛选</button>}
-      </div>
-      {selected && <div className="space-y-1 border-l-2 border-primary/50 pl-3 text-xs leading-5 [overflow-wrap:anywhere]">
-        <p>{selected.title || selected.label}（{methodLabels[selected.method]}）</p>
-        {selected.formula && <p className="font-mono text-muted-foreground">{selected.formula}</p>}
-      </div>}
-    </div>
-  );
+  disabled?: boolean;
+  snapshot?: ExplorationSnapshot;
+  detailed?: boolean;
+};
+
+export function PassageEvidence({ passage }: { passage?: Passage }) {
+  if (!passage) return null;
+  const note = passage.section === "background" ? "背景引用，需核对本案方案"
+    : passage.section === "partial" ? "局部用词，待核对" : "组合用词";
+  return <details className="my-2 max-w-full border-l-2 border-primary/40 pl-3 text-sm leading-6 [overflow-wrap:anywhere]">
+    <summary className="cursor-pointer rounded-sm text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring">
+      <span className="font-medium text-foreground">{passage.location}</span> · {note} · {passage.terms.join("、")}
+    </summary>
+    <p className="mt-1 select-text">{passage.excerpt}</p>
+  </details>;
 }
 
-export function ResultSourceLabels({ sources, ids }: { sources: ResultSource[]; ids?: string[] }) {
-  const matches = sources.filter(source => ids?.includes(source.id));
-  if (!matches.length) return null;
-  return <div aria-label="命中来源" className="flex flex-wrap gap-x-4 gap-y-1 text-xs leading-5 text-primary">
-    {matches.map(source => <span key={source.id} className="max-w-full [overflow-wrap:anywhere]" title={[source.title, source.formula].filter(Boolean).join("\n")}>
-      {source.label && <strong className="mr-1.5 font-medium">{source.label}</strong>}
-      {source.featureId && <span className="mr-1.5">{source.title.length > 16 ? source.title.slice(0, 15) + "…" : source.title}</span>}
-      <span className="text-muted-foreground">{methodLabels[source.method]}</span>
-    </span>)}
+function ResultLayers({ snapshot, value, onChange, disabled }: Omit<SourceControls, "sources">) {
+  const layers = snapshot?.layers;
+  if (!layers?.expanded) return null;
+  const narrow = value.routeId || value.method || value.featureId || value.formulaType;
+  const layer = value.layer ?? (narrow ? "all" : "main");
+  return <div role="group" aria-label="结果范围" className="flex flex-wrap gap-x-5 gap-y-1 border-b">
+    {([["main", "主结果", layers.main], ["expanded", "扩展线索", layers.expanded],
+      ["all", "全部", layers.main + layers.expanded]] as const).map(([key, title, count]) =>
+      <button key={key} type="button" disabled={disabled} aria-pressed={layer === key}
+        className="min-h-10 border-b-2 border-transparent text-sm font-medium tabular-nums text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60 aria-pressed:border-primary aria-pressed:text-primary"
+        onClick={() => onChange(key === "main" ? {} : { layer: key })}>
+        {title} {count.toLocaleString()}
+      </button>)}
+  </div>;
+}
+
+export function ResultSourceFilter({ sources, value, onChange, disabled, snapshot, detailed, children }: SourceControls & { children?: ReactNode }) {
+  const matches = filterResultSources(sources, value);
+  const first = matches[0];
+  const route = value.routeId || value.featureId ? first?.formulaId ?? first?.id ?? "" : "";
+  const hasText = sources.some(s => s.method !== "semantic");
+  const hasMeaning = sources.some(s => s.method === "semantic");
+  const mode = detailed && value.method === "both" ? "both" : !hasText && hasMeaning ? "semantic" : !hasMeaning && hasText ? "formula"
+    : value.method === "semantic" ? "semantic" : value.method ? "formula"
+    : value.routeId && matches.length === 1 && first?.formulaId !== value.routeId
+      ? first?.method === "semantic" ? "semantic" : "formula" : "";
+  const hasPairs = filterResultSources(sources, { method: "both" }).length > 0;
+  const available = mode === "both" ? filterResultSources(sources, { method: "both" })
+    : mode === "" ? sources : sources.filter(s => (s.method === "semantic") === (mode === "semantic"));
+  const typesFor = (rows: ResultSource[], id: string) => formulaTypes.filter(type =>
+    rows.some(source => (!id || (source.formulaId ?? source.id) === id) && source.method === type));
+  const types = typesFor(available, route);
+  const units = new Map<string, ResultSource>();
+  for (const source of available) {
+    const id = source.formulaId ?? source.id;
+    if (!units.has(id)) units.set(id, source);
+  }
+  const text = (s: ResultSource) => [s.label, s.title || (!s.featureId && s.formulaId !== "solution" && s.formula)].filter(Boolean).join(" ") || "完整检索式";
+  const selected = units.get(route) ?? (units.size === 1 ? available[0] : undefined);
+  const singleCombo = units.size === 1 && selected?.featureId === undefined && selected?.formulaId === "unit:0";
+  const apply = (method: string, id: string, type: FormulaType | "" | undefined = value.formulaType) => {
+    const next: ResultFilter = method === "formula" || method === "semantic" || method === "both" ? { method } : {};
+    const rows = filterResultSources(sources, next);
+    if (id && rows.some(source => (source.formulaId ?? source.id) === id)) next.routeId = id;
+    if (detailed && type && typesFor(rows, next.routeId ?? "").includes(type)) next.formulaType = type;
+    onChange(next);
+  };
+  const select = "h-10 w-full min-w-0 truncate rounded-lg border bg-card px-2 text-sm text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60";
+  const filtered = !!(value.method || value.featureId || value.routeId || value.formulaType);
+  const review = snapshot?.review;
+  return <div role="group" aria-label="按检索来源筛选" className="@container/sources min-w-0 space-y-2">
+    <ResultLayers snapshot={snapshot} value={value} onChange={onChange} disabled={disabled} />
+    <div className={children ? "flex min-w-0 flex-wrap items-center gap-2 @min-[34rem]/sources:flex-nowrap @min-[34rem]/sources:gap-3" : "flex min-w-0 items-center gap-2"}>
+      <div className={detailed
+        ? "grid min-w-0 flex-[3_1_100%] grid-cols-2 gap-2 @min-[34rem]/sources:flex-[3_1_0] @min-[34rem]/sources:grid-cols-[minmax(7rem,1fr)_minmax(7rem,1.5fr)_minmax(7rem,1fr)]"
+        : "grid min-w-0 flex-[3_1_100%] grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-2 @min-[34rem]/sources:flex-[3_1_0] @min-[34rem]/sources:grid-cols-[minmax(8rem,1fr)_minmax(0,2fr)] @min-[34rem]/sources:gap-3"}>
+        <select className={select} aria-label="检索方式" value={mode} disabled={disabled || !sources.length}
+          onChange={e => apply(e.target.value, route)}>
+          <option value="" disabled={!hasText || !hasMeaning}>{detailed ? "全部方式" : "混合检索"}</option>
+          {detailed && <option value="both" disabled={!hasPairs}>混合检索（双路命中）</option>}
+          <option value="formula" disabled={!hasText}>检索式检索</option>
+          <option value="semantic" disabled={!hasMeaning}>语义检索</option>
+        </select>
+        <select className={select + (detailed ? " @max-[34rem]/sources:col-span-2 @max-[34rem]/sources:row-start-2" : "")} aria-label="技术特征" value={singleCombo ? "" : route} disabled={disabled || !units.size || singleCombo}
+          onChange={e => apply(mode, e.target.value)}>
+          <option value="">{singleCombo && selected
+            ? text(selected) : "全部技术特征"}</option>
+          {!singleCombo && [...units].map(([id, source]) => <option key={id} value={id}>{text(source)}</option>)}
+        </select>
+        {detailed && <select className={select} aria-label="检索式类型" value={value.formulaType ?? ""}
+          disabled={disabled || !types.length} onChange={e => apply(mode, route, e.target.value as FormulaType | "")}>
+          <option value="">{types.length ? "全部检索式类型" : "不适用"}</option>
+          {types.map(type => <option key={type} value={type}>{formulaTypeLabels[type]}</option>)}
+        </select>}
+      </div>
+      {children}
+      {filtered && <button type="button" disabled={disabled} className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-primary"
+        aria-label="清除来源筛选" title="清除来源筛选" onClick={() => onChange({})}><X className="size-4" aria-hidden /></button>}
+    </div>
+    {!children && review && (review.unavailable || (review.checked > 0 && !review.passages.some(p => p.section === "claim" || p.section === "description"))) &&
+      <p role="status" className="text-xs text-muted-foreground">{review.unavailable
+        ? "部分正文暂不可用，已保留检索结果。" : "暂未找到高相关的组合用词证据，建议核对原文。"}</p>}
   </div>;
 }

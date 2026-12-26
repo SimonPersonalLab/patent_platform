@@ -5,10 +5,11 @@ import { filtersFor, lexicalQuery, sourceFields } from "@/modules/patent-search/
 import type { RetrievalPlan } from "@/modules/patent-search/contracts/retrieval";
 import { operationSignal } from "@/infrastructure/operations/cancellation";
 import { normalizeKeywordGroups } from "@/modules/patent-search/domain/formula-builder";
-import { reportFeatureFormula, reportFormulaQuery, reportIpcCodes, reportKeywordGroups } from "../domain/report-keyword-formula";
+import { hasScopedKeywords, reportFeatureFormula, reportFormulaQuery, reportIpcCodes, reportKeywordGroups } from "../domain/report-keyword-formula";
 
 function keywordFeatureQuery(route: RetrievalPlan["routes"][number]) {
-  if (route.searchMode === "ipc") return reportFormulaQuery(reportFeatureFormula(route));
+  const custom = route.searchModes && (route.searchModes.length > 1 || route.groupConnector === "OR" || route.inactiveKeywords?.length);
+  if (custom || route.searchMode === "ipc" || hasScopedKeywords(route)) return reportFormulaQuery(reportFeatureFormula(route));
   const params = { keywords: route.keywords, keywordMatch: "all" as const, keywordGroups: normalizeKeywordGroups(route.keywords, reportKeywordGroups(route)), ipcCodes: reportIpcCodes(route), searchScope: "all" as const };
   return route.formulaMode === "manual" ? reportFormulaQuery(route.formula || "") : { bool: { must: [lexicalQuery(params)], filter: filtersFor(params) } };
 }

@@ -5,50 +5,30 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const ts = require("typescript");
 
-test("复核页完整显示检索式，长内容可滚动且不需要展开", () => {
-  const { renderToStaticMarkup } = require("react-dom/server");
-  const { ReportSearchGuidance } = require("../../src/modules/report/components/report-search-guidance.tsx");
-  const formula = "电机 AND ".repeat(1000) + "电池";
-  const html = renderToStaticMarkup(ReportSearchGuidance({ formula }));
-  assert.ok(html.includes(formula));
-  assert.match(html, /overflow-y-auto/);
-  assert.doesNotMatch(html, /<details|<textarea|<button|复制完整检索式/);
+const { ReportSearchGuidance } = require("../../src/modules/report/components/report-search-guidance.tsx");
+
+test("复核页不展示已存检索式，也不从特征计划拼接检索式或保留空卡片", () => {
+  const plan = { mode: "feature-semantic", features: [{ id: "F1" }],
+    routes: [{ featureId: "F1", searchMode: "keywords_ipc", keywords: ["电机"], ipcCodes: ["H02K1/16"] }] };
+  for (const props of [{ formula: "电机 AND 电池" }, { plan }, { plan, warnings: [] }])
+    assert.equal(ReportSearchGuidance(props), null);
 });
 
-test("逐特征界面保留检索式并隐藏内部检索与分类说明", () => {
-  const context = { exports: {}, require(name) {
-    if (name === "react") return { useState: () => ["", () => {}] };
-    if (name === "../domain/report-keyword-formula") return require("../../src/modules/report/domain/report-keyword-formula.ts");
-    if (name === "react/jsx-runtime") return { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) };
-    return { Button: "button" };
-  } };
-  vm.runInNewContext(ts.transpileModule(fs.readFileSync("src/modules/report/components/report-search-guidance.tsx", "utf8"), { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS } }).outputText, context);
-  for (const mode of ["keyword", "hybrid"]) {
-    const plan = { mode: "feature-semantic", retrievalMethod: mode, relevanceMethod: "retrieval-feature-count", features: [{}, {}], routes: [{ id: "F1", searchMode: "keywords_ipc", keywords: ["电机"], ipcCodes: ["H02K1/16"], formula: 'TIAB=("电机") AND IPC=(H02K1/16)' }] };
-    const tree = context.exports.ReportSearchGuidance({ formula: "", plan });
-    const serialized = JSON.stringify(tree);
-    assert.doesNotMatch(serialized, /首轮|召回|排序|程序按命中特征集合初判/);
-    assert.ok(serialized.includes("(H02K1/16)"));
-    assert.ok(!serialized.includes("TIAB="));
-  }
+test("复核页仅保留检索待核对项，继续按层级编号指明相关特征", () => {
+  const plan = { mode: "feature-semantic", features: [{ id: "F1" }], routes: [],
+    targetStructure: { features: [{ id: "F1", hierarchyLevel: "L1" }] } };
+  const notice = ReportSearchGuidance({ plan, warnings: ["请核对 F1 的检索范围"] });
+  assert.equal(notice.props.label, "检索待核对项");
+  assert.deepEqual(notice.props.messages, ["请核对 L1-01 的检索范围"]);
 });
 
 test("旧报告的组合初筛提示不再暗示全文分析未完成", () => {
-  const context = { exports: {}, require(name) {
-    if (name === "react") return { useState: () => ["", () => {}] };
-    if (name === "../domain/report-keyword-formula") return require("../../src/modules/report/domain/report-keyword-formula.ts");
-    if (name === "react/jsx-runtime") return { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) };
-    return { Button: "button" };
-  } };
-  vm.runInNewContext(ts.transpileModule(fs.readFileSync("src/modules/report/components/report-search-guidance.tsx", "utf8"), { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS } }).outputText, context);
-  const tree = context.exports.ReportSearchGuidance({ formula: "", warnings: ["程序推荐组合超出两至三篇自动分类范围，已保留初判草案，需复核复杂组合。"] });
-  const serialized = JSON.stringify(tree);
-  assert.match(serialized, /检索初筛/);
-  assert.match(serialized, /不代表全文比对未完成/);
-  assert.doesNotMatch(serialized, /程序推荐组合超出/);
+  const notice = ReportSearchGuidance({ warnings: ["程序推荐组合超出两至三篇自动分类范围，已保留初判草案，需复核复杂组合。"] });
+  assert.match(notice.props.messages[0], /检索初筛.*不代表全文比对未完成/);
+  assert.doesNotMatch(notice.props.messages[0], /程序推荐组合超出/);
 });
 
-test("检索报告执行用户确认的原式，仅限制前十篇，不附加隐含查询条件", async () => {
+test("检索报告复用统一检索，保留原式、分组和显式限定", async () => {
   const source = ts.createSourceFile("workflow.ts", fs.readFileSync("src/modules/report/server/workflows/report-workflow.ts", "utf8"), ts.ScriptTarget.Latest, true);
   function find(node, predicate) { return predicate(node) ? node : ts.forEachChild(node, child => find(child, predicate)); }
   const declaration = find(source, node => ts.isVariableDeclaration(node) && node.name.getText(source) === "searchPatentsStep");
@@ -56,20 +36,18 @@ test("检索报告执行用户确认的原式，仅限制前十篇，不附加�
   const calls = [];
   const context = { exports: {}, z: { string: () => ({ trim() { return this; }, min() { return this; }, max() { return this; }, parse: text => text }) },
     searchStrategySchema: { parse: value => value }, parsePatentFormula: require("../../src/modules/patent-search/domain/formula.ts").parsePatentFormula,
-    buildRetrievalPlan: () => ({}), searchPatents: async query => { calls.push(query); return { total: 35, items: Array.from({ length: 10 }, (_, index) => ({ id: String(index) })) }; },
+    buildRetrievalPlan: () => ({}), sharedSearch: require("../../src/modules/patent-search/domain/search-units.ts").sharedSearch,
+    retrieveManualPatents: async (state, query) => { calls.push(query); return state; },
   };
   vm.runInNewContext(ts.transpileModule(`exports.execute = ${execute.initializer.getText(source)}`, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText, context);
   const formula = '(TIAB-DWPI=("汽车" OR "电池"))AND(IPC=(H01M))';
   const result = await context.exports.execute({ inputData: { strategy: {}, disclosure: {}, generatedFormula: formula } });
-  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{ formula, sortBy: "relevance", limit: 10, offset: 0 }]);
-  assert.equal(result.retrievalRounds[0].total, 35);
-  assert.equal(result.retrievalRounds[0].returned, 10);
+  assert.equal(result.manualSearch.formula, formula);
+  assert.deepEqual(Array.from(result.manualSearch.ipcCodes), []);
+  assert.equal(result.manualSearch.exploration.mode, "hybrid");
   const union = '("汽车" AND NOT "燃油") OR (IPC=H01M)';
-  context.searchPatents = async query => {
-    calls.push(query);
-    return { total: 1, items: [{ id: "D1", retrievalRouteIds: ["formula-group:0", "formula-group:1"] }] };
-  };
   const grouped = await context.exports.execute({ inputData: { strategy: {}, disclosure: {}, generatedFormula: union } });
-  assert.deepEqual(JSON.parse(JSON.stringify(calls[1])), { formula: union, sortBy: "relevance", limit: 10, offset: 0, traceFormulaGroups: true });
-  assert.deepEqual(grouped.searchResult.items[0].retrievalRouteIds, ["formula-group:0", "formula-group:1"]);
+  assert.equal(grouped.manualSearch.formula, union);
+  assert.equal(grouped.manualSearch.exploration.semanticText, "汽车");
+  assert.equal(calls.length, 2);
 });

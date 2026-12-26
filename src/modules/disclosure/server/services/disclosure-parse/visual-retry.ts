@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { slowModelProfile } from "@/infrastructure/ai/runtime-config";
 import { assertOperationActive } from "@/infrastructure/operations/cancellation";
 import { modelErrorStatus } from "@/infrastructure/ai/structured-output";
@@ -46,8 +47,9 @@ export function describeVisualError(error: unknown) {
 
 /** 每项最多补做一次，整体超时/取消和永久配置错误不重试。 */
 export async function withVisualRetry<T>(
-  attempt: (retry: boolean) => Promise<T>,
+  attempt: (retry: boolean, previous?: unknown) => Promise<T>,
   overall?: AbortSignal,
+  canReduceImage = false,
 ) {
   try {
     return await attempt(false);
@@ -58,6 +60,7 @@ export async function withVisualRetry<T>(
       throw error;
     if (slowModelProfile() && isVisualTimeout(error, status)) throw error;
     const transient =
+      (canReduceImage && status === 413) ||
       status === 408 ||
       status === 429 ||
       (status !== undefined && status >= 500) ||
@@ -68,6 +71,15 @@ export async function withVisualRetry<T>(
     // 原请求已经被截断时不原样重发；由调用方缩小视觉任务，或明确保留未完成状态。
     if (!transient || isVisualTruncation(error)) throw error;
     recordProcessError("disclosure.visual_retry", error);
-    return attempt(true);
+    if (status === 429) {
+      const headers = (error as { headers?: Headers & Record<string, string> }).headers;
+      const raw = headers?.get?.("retry-after") ?? headers?.["retry-after"];
+      const wait = raw ? (Number.isFinite(+raw) ? Number(raw) * 1000 : Date.parse(raw) - Date.now()) : 1000;
+      // 不能在服务指定的冷却期内提前重发，长时间限流交由用户稍后恢复。
+      if (wait > 30000) throw error;
+      await delay(Math.max(250, wait || 1000), undefined, { signal: overall });
+      assertOperationActive();
+    }
+    return attempt(true, error);
   }
 }

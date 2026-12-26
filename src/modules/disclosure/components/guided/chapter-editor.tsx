@@ -1,4 +1,4 @@
-import { Undo2 } from "lucide-react";
+import { ChevronDown, Undo2 } from "lucide-react";
 import { toast } from "@/shared/ui/sonner";
 import { Button } from "@/shared/ui/button";
 import { Input } from "@/shared/ui/input";
@@ -15,6 +15,7 @@ import { DisclosureSectionTables } from "../disclosure-section-tables";
 import { pasteDisclosureProse } from "../paste-disclosure-prose";
 import { limits } from "./constants";
 import { RevisionContent } from "./revision-content";
+import { FigureTable } from "./figure-table";
 import { FigureCheck } from "./figure-check";
 
 export type ChapterSection =
@@ -45,6 +46,11 @@ export function SectionEditor({
       value={value}
       disabled={disabled}
       maxLength={limits[section]}
+      placeholder={({
+        techBackground: "描述现有技术的做法、存在的不足和需要解决的问题…",
+        beneficialEffects: "说明方案带来的具体效果，以及哪些技术措施产生了这些效果…",
+        protectionPoints: "概括希望保护的核心结构、方法步骤或关键配合关系…",
+      } as Partial<Record<SectionKey, string>>)[section]}
       onChange={(event) => onChange(event.target.value)}
       onPaste={(event) => pasteDisclosureProse(event, onChange, onPasteTable)}
       className={`${minHeight} resize-y bg-background text-sm leading-7`}
@@ -88,54 +94,25 @@ export function ChapterEditor({
   task,
   value,
   disabled,
-  dirty,
   revisionVisible,
   minHeight,
-  onToggleRevision,
   onChange,
   onPasteTable,
   onRemoveTable,
-  onUndo,
 }: {
   section: ChapterSection;
   task: DisclosureTask | null;
   value: string;
   disabled: boolean;
-  dirty: boolean;
   revisionVisible: boolean;
   minHeight?: string;
-  onToggleRevision: () => void;
   onChange: (value: string) => void;
   onPasteTable: (rows: ClipboardRows) => void;
   onRemoveTable: (id: string) => void;
-  onUndo: () => void;
 }) {
   const base = task?.state.chapterRevisionBases?.[section];
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-3">
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          aria-pressed={revisionVisible}
-          onClick={onToggleRevision}
-        >
-          {revisionVisible ? "退出修订模式" : "查看修订"}
-        </Button>
-        <UndoOptimizationButton
-          task={task}
-          section={section}
-          disabled={disabled}
-          dirty={dirty}
-          onUndo={onUndo}
-        />
-        {revisionVisible && (
-          <span className="text-sm text-muted-foreground">
-            对照最近一次采用优化建议前的内容；绿色为新增，红色删除线为删除。
-          </span>
-        )}
-      </div>
       {revisionVisible ? (
         <div
           id={`section-${section}`}
@@ -158,9 +135,8 @@ export function ChapterEditor({
           onPasteTable={onPasteTable}
         />
       )}
-      {!revisionVisible && <p className="text-xs text-muted-foreground">可单独粘贴 Word 或 Excel 表格，表格将放在本章末尾。</p>}
-      {task && <DisclosureSectionTables state={task.state} section={section} disabled={disabled}
-        onRemove={revisionVisible ? undefined : onRemoveTable} />}
+      {task && <div data-chapter-tables tabIndex={-1} className="space-y-3 empty:hidden"><DisclosureSectionTables state={task.state} section={section} disabled={disabled}
+        onRemove={revisionVisible ? undefined : onRemoveTable} /></div>}
     </div>
   );
 }
@@ -175,6 +151,7 @@ export function InlineFigure({
   onMoveToCursor,
   onRemove,
   onCheck,
+  perform,
   checking,
 }: {
   task: DisclosureTask | null;
@@ -185,6 +162,7 @@ export function InlineFigure({
   onMoveToCursor: () => void;
   onRemove: () => void;
   onCheck: () => void;
+  perform: React.ComponentProps<typeof FigureTable>["perform"];
   checking: boolean;
 }) {
   const index =
@@ -192,7 +170,7 @@ export function InlineFigure({
   const image = task?.state.images[index];
   if (!image || !task) return null;
   return (
-    <figure className="space-y-3 rounded-lg border bg-muted/20 p-3">
+    <figure id={"figure-" + image.id} className="space-y-3 rounded-lg border bg-muted/20 p-3">
       <img
         src={`/api/agent/disclosures/${task.id}/assets/${image.id}`}
         alt={caption || `图${index + 1}`}
@@ -201,7 +179,12 @@ export function InlineFigure({
       <figcaption className="text-center text-sm">
         {figureCaption(index, caption ?? image.caption)}
       </figcaption>
-      <Input
+      <FigureCheck task={task} image={image} checking={checking} disabled={disabled} onCheck={onCheck} />
+      <details className="group">
+        <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-sm text-muted-foreground">
+          图片操作<ChevronDown className="size-3.5 group-open:rotate-180" />
+        </summary>
+        <Input className="my-2"
         aria-label={`图${index + 1}图片名称`}
         value={caption ?? image.caption}
         maxLength={1000}
@@ -209,8 +192,8 @@ export function InlineFigure({
         placeholder="请填写图片名称"
         onChange={(event) => onCaptionChange(event.target.value)}
       />
-      <FigureCheck image={image} checking={checking} disabled={disabled} onCheck={onCheck} />
       <div className="flex flex-wrap gap-2">
+        <FigureTable taskId={task.id} image={image} disabled={disabled} perform={perform} />
         {image.section !== "techBackground" && (
           <Button
             size="sm"
@@ -225,6 +208,7 @@ export function InlineFigure({
           删除图片
         </Button>
       </div>
+      </details>
     </figure>
   );
 }

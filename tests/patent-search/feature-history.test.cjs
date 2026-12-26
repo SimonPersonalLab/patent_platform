@@ -73,6 +73,24 @@ test("旧快照和旧客户端只提供首条式时，从计划恢复完整并�
   assert.equal(source.formula, snapshot.formula);
 });
 
+test("统一检索保存 AND 组合和筛选，转入报告仍保留两项特征和原始命中方式", async () => {
+  const search = featureSearch([{ keywords: ["移动机器人"] }, { keywords: ["激光雷达"], searchMode: "keywords_ipc", ipcCodes: ["G01S"] }]);
+  const feature = { ...search, connector: "AND", resultFilter: { method: "semantic", routeId: "unit:0" } };
+  const results = [{ id: "p", title: "定位", applicant: "", publicationNumber: "CN123456789A", publicationDate: "",
+    abstract: "", retrievalRouteIds: ["unit:0:keyword", "unit:0:semantic"] }];
+  const exploration = { status: "ready", keyword: 1, semantic: 1, both: 1, vectors: [{ id: "p", version: "v1", unit: 0 }] };
+  const response = await save({ ...snapshot, results, total: 1, exploration, featureSearch: feature });
+  assert.equal(response.status, 201);
+  const { searchResults } = await response.json();
+  const expected = featurePlanFormula(search.retrievalPlan, "AND");
+  assert.equal(searchResults.formula, expected);
+  const { state } = legacyReportTask({ id: "row", type: "search_formula", searchResults });
+  assert.equal(state.generatedFormula, expected);
+  assert.equal(state.manualSearch.formulaLabels.connector, "AND");
+  assert.equal(state.manualSearch.formulaLabels.features.length, 2);
+  assert.deepEqual(state.searchResult.items[0].retrievalRouteIds, results[0].retrievalRouteIds);
+});
+
 test("仅 IPC 可保存和还原，普通单式仍须有关键词，实际检索条件不能留空", async () => {
   const ipc = { ...snapshot, selectedTemplate: "ipc-only", keywords: [], ipcList: [{ code: "G01S", name: "" }], formula: "(G01S)" };
   const plan = featureSearch([{ keywords: [], searchMode: "ipc", ipcCodes: ["G01S"] }]);

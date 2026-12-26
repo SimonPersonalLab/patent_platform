@@ -1,6 +1,7 @@
 "use client";
 import { AlertMessage } from "@/shared/ui/alert";
-import { FigureCheck } from "./guided/figure-check";
+import { FigureTable } from "./guided/figure-table";
+import { FigureCheck, FigureProgress } from "./guided/figure-check";
 
 import * as React from "react";
 import { WorkspaceNavigation } from "@/modules/workspace/components/workspace-navigation";
@@ -25,6 +26,7 @@ import { FilePlus2, History, ImageIcon, Search } from "lucide-react";
 
 export type DisclosureTool =
   | "history"
+  | "solution"
   | "versions"
   | "images"
   | "patents"
@@ -43,12 +45,13 @@ type Props = {
   error: string;
   load: (id: string) => Promise<void>;
   newTask: () => Promise<void>;
-  perform: (input: DisclosureAction) => Promise<void>;
+  perform: (input: DisclosureAction) => Promise<boolean | undefined>;
   activeCheck: DisclosureAction | null;
   openSection: (section: SectionKey, content?: string) => void;
 };
 const titles: Record<DisclosureTool, string> = {
   history: "我的交底书",
+  solution: "技术方案",
   versions: "版本记录",
   images: "附图与检查",
   patents: "相关专利检索",
@@ -101,6 +104,9 @@ export function DisclosureTools({
         <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-4 pb-8">
           {error && (
             <AlertMessage tone="error">{error}</AlertMessage>
+          )}
+          {panel === "solution" && (
+            <article className="whitespace-pre-wrap break-words text-sm leading-7">{task?.state.sections.technicalSolution || "暂无技术方案。"}</article>
           )}
           {panel === "navigation" && <WorkspaceNavigation vertical />}
           {panel === "history" && (
@@ -187,7 +193,7 @@ export function DisclosureTools({
           {panel === "images" && (
             <>
               <p className="text-sm text-muted-foreground">
-                可以检查全部附图，也可以单独检测一张图片。
+                批量检查会复用未变化的结果。需要再次核验时，可单独重新检测此图。
               </p>
               <Button
                 variant="outline"
@@ -198,6 +204,7 @@ export function DisclosureTools({
                 <ImageIcon aria-hidden="true" />
                 检查图文一致性
               </Button>
+              <FigureProgress task={task} />
               {task?.state.images.map((image, index) => (
                 <figure
                   key={image.id}
@@ -211,10 +218,12 @@ export function DisclosureTools({
                   <figcaption className="break-words text-sm font-medium">
                     图{index + 1} {image.caption || image.name}
                   </figcaption>
+                  <FigureTable taskId={task.id} image={image} disabled={disabled} perform={perform} />
                   <FigureCheck
                     image={image}
                     disabled={disabled}
-                    checking={activeCheck?.action === "check-images" && (!activeCheck.imageId || activeCheck.imageId === image.id)}
+                    task={task}
+                    checking={activeCheck?.action === "check-images" && activeCheck.imageId === image.id}
                     onCheck={() => void perform({ action: "check-images", imageId: image.id })}
                   />
                   <Button

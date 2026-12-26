@@ -22,8 +22,20 @@ export const agentStepTimeoutMs = () => modelTimeout("AI_AGENT_STEP_TIMEOUT_MS",
 export const auxiliaryModelTimeoutMs = () => modelTimeout("AI_AUXILIARY_TIMEOUT_MS", 15000, 120000);
 
 /** 交底书同步操作最多十分钟；浏览器额外保留十秒以接收终止结果。 */
-export const disclosureActionTimeoutMs = () =>
-  Math.min(modelTimeout("AI_DISCLOSURE_TIMEOUT_MS", 180000, 600000), 600000);
+export const disclosureActionTimeoutMs = (action?: string) =>
+  Math.min(modelTimeout("AI_DISCLOSURE_TIMEOUT_MS",
+    ["check-solution", "check-images", "optimize-solution", "recognize-table"].includes(action || "") ? 300000 : 180000,
+    600000), 600000);
+
+export const figureTimeoutMs = (retry = false) => retry
+  ? modelTimeout("AI_VISION_RETRY_TIMEOUT_MS", modelTimeout("AI_VISION_TIMEOUT_MS", 120000, 240000))
+  : modelTimeout("AI_VISION_TIMEOUT_MS", 90000, 240000);
+
+export function figureConcurrency() {
+  const value = Number(process.env.AI_DISCLOSURE_IMAGE_CONCURRENCY || 2);
+  if (value !== 1 && value !== 2) throw new Error("AI_DISCLOSURE_IMAGE_CONCURRENCY 必须为 1 或 2");
+  return value;
+}
 export const reportWorkflowTimeoutMs = () =>
   Math.min(modelTimeout("REPORT_WORKFLOW_TIMEOUT_MS", 180000, 600000), 600000);
 

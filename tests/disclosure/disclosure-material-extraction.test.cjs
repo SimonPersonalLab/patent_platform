@@ -959,17 +959,17 @@ test("DOCX 数据表以真实单元格供 AI 分类，按编号生成章节且�
   const next = apply(state, await tool.organizeDisclosureMaterials({ state, instruction: "解析附件" }));
   const sent = JSON.parse(tool.calls[0][1][1]);
   assert.equal(sent.fragments.map(item => item.text).join(""), material.text);
-  assert.deepEqual(sent.tables, [{
-    fragmentId: sent.fragments[0].id,
-    text: "指标\t现有技术\t本发明\n预热时间\t20 min\t12 min",
-    truncated: false,
-  }]);
+  assert.equal(sent.tables.length, 1);
+  assert.equal(sent.tables[0].fragmentId, sent.fragments[0].id);
+  assert.equal(sent.tables[0].tableId, material.tables[0].id);
+  assert.match(sent.tables[0].text, /C2=现有技术\tC3=本发明\nR2\t预热时间\t20 min\t12 min/);
+  assert.equal(sent.tables[0].truncated, false);
   assert.equal(tablesForSection(next, "beneficialEffects").length, 1);
   assert.doesNotMatch(next.sections.beneficialEffects, /附表-|12 min/);
   assert.match(sectionWithTables(next, "beneficialEffects"), /预热时间\t20 min\t12 min/);
 });
 
-test("大表只随引用它的分段发送，原文与预览合计不超预算，完整表格仍在材料中", async () => {
+test("超长单行明确报出行号和限制，不把残缺单元格当作完整数据，保留原始材料", async () => {
   const { extractDisclosureWritingMaterial } = require("../../src/modules/disclosure/server/material-parser.ts");
   const value = "循环温度记录".repeat(3000) + "末行记录";
   const buffer = tableDocument([["指标", "测试值"], ["温度变化", value]]);
@@ -977,14 +977,31 @@ test("大表只随引用它的分段发送，原文与预览合计不超预算�
   const state = sourceState("普通文字".repeat(2300) + "。\n" + material.text);
   state.sources[0].tables = material.tables;
   const tool = organizer([output(), output()]);
-  await tool.organizeDisclosureMaterials({ state, instruction: "解析附件" });
+  await assert.rejects(tool.organizeDisclosureMaterials({ state, instruction: "解析附件" }), /表1第2行超出单批容量/);
   const sent = tool.calls.map(messages => JSON.parse(messages[1][1]));
   assert.equal(sent.length, 2);
   assert.equal(sent[0].tables, undefined);
   const preview = sent[1].tables[0];
   assert.equal(preview.truncated, true);
-  assert.match(preview.text, /循环温度记录/);
+  assert.equal(preview.text, "");
+  assert.match(preview.warning, /第2行超出单批容量/);
   assert.doesNotMatch(preview.text, /末行记录/);
   assert.ok(preview.text.length + sent[1].fragments.map(item => item.text).join("").length <= 12000);
   assert.equal(state.sources[0].tables[0].rows[1].cells[1].paragraphs[0].runs[0].text, value);
+});
+
+test("长表按原行完整传入分类服务，每批重复列标题，最后一行与原文定位不丢失",async()=>{
+  const { pastedTable }=require("../../src/modules/disclosure/domain/pasted-tables.ts");
+  const { tableMarker }=require("../../src/modules/disclosure/domain/disclosure-tables.ts");
+  const id=crypto.randomUUID();
+  const table=pastedTable(id,[["组别","条件记录"],...Array.from({length:150},(_,i)=>["试验"+i,"测试条件".repeat(30)+i])].map(row=>row.map(text=>({text,rowSpan:1,columnSpan:1}))));
+  const state=sourceState("温控试验的条件如下。\n"+tableMarker(id));
+  state.sources[0].tables=[table];
+  const tool=organizer(Array.from({length:10},()=>output()));
+  await tool.organizeDisclosureMaterials({state,instruction:"解析附件"});
+  const batches=tool.calls.map(messages=>JSON.parse(messages[1][1]).tables[0]);
+  assert.ok(batches.length>1);
+  assert.ok(batches.every((batch,i)=>batch.batch===i+1 && batch.total===batches.length && batch.tableId===id && batch.text.includes("C2=条件记录")));
+  assert.equal(batches.map(batch=>batch.text).join("\n").match(/^R\d+\t/gm).length,150);
+  assert.match(batches.at(-1).text,/试验149/);
 });

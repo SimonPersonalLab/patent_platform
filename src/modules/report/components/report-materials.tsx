@@ -5,11 +5,10 @@ import { toast } from "@/shared/ui/sonner";
 import { cn } from "@/shared/utils";
 import { patentNumberForAnalysis } from "@/modules/patents/domain/patent-number";
 import { fileIssue, MAX_REFERENCE_FILES, publicationIssue, splitPublicationNumbers, type Publication } from "../domain/reference-input";
-import { AlignLeft, FileUp, Loader2, Paperclip, Plus, Trash2, X } from "lucide-react";
+import { AlignLeft, FileUp, Loader2, Paperclip, Plus, RotateCcw, Trash2, X } from "lucide-react";
 import { Button } from "@/shared/ui/button";
 import { Textarea } from "@/shared/ui/textarea";
 import { formatPatentPublicationNumber } from "../domain/comparison-summary";
-import { MAX_SELECTED_PATENTS } from "../domain/search-conditions";
 import type { Patent } from "./report-patent-selection";
 import { ReportPageHeader } from "./report-step-heading";
 import type { ReportWorkflowContext } from "../contracts";
@@ -42,12 +41,13 @@ function ReferenceRow({ item, fileName, byNumber, onRemove, onDate, busy }: {
 }
 
 export function ReportMaterials({
-  solution, onSolution, fixedSolution, fromFormula, extracting, onReadFile, selected, onRemove, uploads, onUploads,
+  solution, onSolution, reusePlan, onResetSolution, fromFormula, extracting, onReadFile, selected, onRemove, uploads, onUploads,
   onUpload, numbers, onNumbers, busy, onSubmit, onUseSolution, publications = [], onAddNumbers, onRemoveNumber,
 }: {
   solution: string;
   onSolution: (text: string) => void;
-  fixedSolution: boolean;
+  reusePlan: boolean;
+  onResetSolution?: () => void;
   fromFormula: boolean;
   extracting: boolean;
   onReadFile: (file: File) => void;
@@ -66,6 +66,7 @@ export function ReportMaterials({
   onSubmit: (numbers: string[]) => void;
 }) {
   const material = useRef<HTMLInputElement>(null);
+  const target = useRef<HTMLTextAreaElement>(null);
   const references = useRef<HTMLInputElement>(null);
   const entered = splitPublicationNumbers(numbers);
   const [mode, setMode] = useState<"number" | "file">("number");
@@ -74,7 +75,7 @@ export function ReportMaterials({
   const total = count + uploads.length;
   const addNumbers = () => {
     if (busy) return;
-    const issue = publicationIssue(entered, [...selected, ...publications, ...uploads], count);
+    const issue = publicationIssue(entered, [...selected, ...publications, ...uploads]);
     if (issue) return toast.error(issue);
     onAddNumbers(entered);
   };
@@ -90,10 +91,10 @@ export function ReportMaterials({
     }
     onUpload(files);
   };
-  const carried = fromFormula || fixedSolution;
+  const carried = fromFormula || reusePlan;
   const length = solution.trim().length;
-  const hasEnough = (fixedSolution ? length > 0 : length >= 20 && length <= 50000)
-    && total > 0 && count <= MAX_SELECTED_PATENTS && !numbers.trim();
+  const hasEnough = (reusePlan ? length > 0 : length >= 20 && length <= 50000)
+    && total > 0 && !numbers.trim();
   return (
     <section className="space-y-6" aria-labelledby="report-materials-label">
       <ReportPageHeader view="materials">
@@ -104,7 +105,11 @@ export function ReportMaterials({
       <div className="space-y-2">
         <div className="flex flex-wrap items-center gap-2">
           <label htmlFor="report-target-solution" className="text-lg font-semibold">待比对的技术方案</label>
-          <div className="ml-auto flex items-center gap-2 empty:hidden">
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-2 empty:hidden">
+            {onResetSolution && <Button type="button" variant="ghost" size="sm" className="px-2 text-primary" disabled={busy}
+              aria-label="重置待比对的技术方案" onClick={onResetSolution}><RotateCcw />重置</Button>}
+            {solution && <Button type="button" variant="ghost" size="icon-sm" className="text-muted-foreground hover:text-destructive"
+              title="清空" aria-label="清空待比对的技术方案" disabled={busy} onClick={() => { onSolution(""); target.current?.focus(); }}><Trash2 /></Button>}
             {onUseSolution && <Button type="button" variant="ghost" size="sm" className="max-sm:px-1.5" disabled={busy} onClick={onUseSolution}>带入最新技术方案</Button>}
             {!carried && !extracting &&
               <button type="button" className="inline-flex min-h-9 items-center gap-1.5 whitespace-nowrap text-sm hover:underline" disabled={busy} onClick={() => material.current?.click()}>
@@ -116,10 +121,10 @@ export function ReportMaterials({
           if (event.target.files?.[0]) onReadFile(event.target.files[0]);
           event.target.value = "";
         }} />
-        <Textarea id="report-target-solution" readOnly={fixedSolution} disabled={busy} value={solution} onChange={event => onSolution(event.target.value)}
+        <Textarea id="report-target-solution" ref={target} disabled={busy} value={solution} onChange={event => onSolution(event.target.value)}
           className="min-h-32 max-h-60 resize-y rounded-xl border-border bg-card p-4 leading-7 read-only:bg-card md:text-[15px]"
           placeholder={extracting ? "正在提取技术方案…" : carried ? undefined : "粘贴需要比对的方案，至少 20 字。也可导入交底书后核对正文。"} maxLength={50000} />
-        {!fixedSolution && solution && <p className="text-right text-xs text-muted-foreground">
+        {!reusePlan && solution && <p className="text-right text-xs text-muted-foreground">
           {length < 20 ? "请补充至至少 20 字 · " : length > 50000 ? "请精简至 50,000 字以内 · " : ""}
           {length.toLocaleString()} / 50,000 字
         </p>}
@@ -151,7 +156,7 @@ export function ReportMaterials({
               placeholder="例如 CN210576040U，多个公开号可用逗号或换行分隔"
               className="min-h-28 max-h-52 resize-y rounded-none border-0 bg-transparent px-0 py-4 font-mono leading-7 focus-visible:ring-0" />
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs leading-5 text-muted-foreground">已选及已添加 {count} / {MAX_SELECTED_PATENTS} 篇</span>
+              <span className="text-xs leading-5 text-muted-foreground">已选及已添加 {count} 篇</span>
               <Button type="button" variant="outline" className="ml-auto text-primary" onClick={addNumbers} disabled={busy || !numbers.trim()}>
                 <Plus />添加公开号
               </Button>

@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/shared/ui/button";
 import { Textarea } from "@/shared/ui/textarea";
 import { FormulaOperatorEditor } from "@/modules/patent-search/components/formula-operator-editor";
+import { FormulaFieldDialog } from "@/modules/patent-search/components/keyword-field-dialog";
 import { parsePatentFormula, standardizePatentFormula } from "@/modules/patent-search/domain/formula";
 import { buildIpcFormula, buildPatentSearchFormula, type KeywordRelationGroup } from "@/modules/patent-search/domain/formula-builder";
 
@@ -129,6 +130,8 @@ export function ReportFormulaPreview({ keywords, ipcCodes, keywordGroups, initia
           <option value="keywords_ipc" disabled={!ipcCodes.length}>关键词＋IPC 检索</option>
           <option value="ipc" disabled={!ipcCodes.length}>仅 IPC</option>
         </select>
+        <FormulaFieldDialog formula={value.inputKey === inputKey ? value.formula : ""}
+          onChange={editFormula} disabled={disabled || loading || selectedMode === "ipc"} />
       </div>
       <p id="report-formula-help" className="text-sm text-muted-foreground">可通过下拉选项切换 AND、OR，结果过少时可改为 OR 放宽条件。下方文本仍可编辑关键词和括号。</p>
       <FormulaOperatorEditor formula={value.inputKey === inputKey ? value.formula : ""} onChange={editFormula} disabled={disabled || loading || (selectedMode !== "ipc" && !keywords.length)} />

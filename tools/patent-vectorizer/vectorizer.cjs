@@ -105,6 +105,8 @@ function clients(c, log) {
         const data=await response.json().catch(()=>({}));
         if(!response.ok) {
           const e=new Error(`${label} HTTP ${response.status}${label==='OpenSearch'&&data.error?.type?' '+data.error.type:''}`);
+          if (response.status===429 && url.endsWith('/embeddings/multimodal'))
+            e.retryDelay=Math.min(120,Math.max(1,Number(response.headers?.get('retry-after'))||60))*1000;
           e.status=response.status;e.retryable=[408,429,500,502,503,504].includes(response.status);throw e;
         }
         if(data.timed_out||data._shards?.failed>0) throw new Error(`${label} 超时或分片失败。`);
@@ -113,23 +115,37 @@ function clients(c, log) {
         const transient=e.retryable===true || e.name==='TimeoutError' || e.name==='AbortError' || (e instanceof TypeError && !e.status);
         if(!transient||attempt>=c.retries) throw e;
         log(`${label} 暂时不可用，重试 ${attempt+1}/${c.retries}`);
-        await sleep(Math.min(30000,1000*2**attempt));
+        await sleep(e.retryDelay||Math.min(30000,1000*2**attempt));
       }
     }
   }
   const auth=c.opensearch.apiKey?{Authorization:`ApiKey ${c.opensearch.apiKey}`}:c.opensearch.username?{Authorization:`Basic ${Buffer.from(c.opensearch.username+':'+(c.opensearch.password||'')).toString('base64')}`} : {};
   const os=(route='',body,method=body===undefined?'GET':'POST')=>http(c.opensearch.url.replace(/\/$/,'')+'/'+route,body,auth,method,'OpenSearch',typeof body==='string');
-  async function embed(inputs) {
-    const result=await http(c.embedding.baseUrl.replace(/\/$/,'')+'/embeddings',{model:c.embedding.model,input:inputs,encoding_format:'float'},c.embedding.apiKey?{Authorization:`Bearer ${c.embedding.apiKey}`}:{},'POST','Embedding');
+  async function embedBatch(inputs, multimodal = false) {
+    const input = multimodal ? [{type:'text',text:inputs[0]}] : inputs;
+    const endpoint = multimodal ? '/embeddings/multimodal' : '/embeddings';
+    const result=await http(c.embedding.baseUrl.replace(/\/+$/,'')+endpoint,{model:c.embedding.model,input,encoding_format:'float'},c.embedding.apiKey?{Authorization:`Bearer ${c.embedding.apiKey}`}:{},'POST','Embedding');
     if(!Array.isArray(result.data)||result.data.length!==inputs.length) throw new Error('Embedding 返回数量错误；若接口不支持批量输入，将 batchSize 改为 1。');
     const vectors=new Array(inputs.length);
     for(const item of result.data) {
       if(!Number.isInteger(item.index)||item.index<0||item.index>=inputs.length||vectors[item.index]) throw new Error('Embedding 返回 index 缺失、重复或越界。');
       const v=item.embedding;
+      if(multimodal && v?.length !== 4096) throw new Error('腾讯 Kinfra-VL-8B 返回维度与预期 4096 不一致。');
       if(!Array.isArray(v)||v.length<1||v.length>16000||!v.every(Number.isFinite)||!v.some(x=>x!==0)) throw new Error('Embedding 返回无效维度、数值或全零向量。');
       vectors[item.index]=v;
     }
     if(new Set(vectors.map(v=>v.length)).size!==1) throw new Error('同一批次的向量维度不一致。');
+    return vectors;
+  }
+  async function embed(inputs) {
+    // 独立部署工具不依赖平台源码。TokenHub 的多模态接口每个请求只能产生一条向量。
+    if(c.embedding.model !== 'kinfra-vl-embedding-8b' ||
+        !/^https:\/\/tokenhub\.tencentmaas\.com\/v1\/*$/i.test(c.embedding.baseUrl)) return embedBatch(inputs);
+    const vectors=[];
+    for(let i=0;i<inputs.length;i+=8){
+      const batch=await Promise.all(inputs.slice(i,i+8).map(text=>embedBatch([text],true)));
+      vectors.push(...batch.map(row=>row[0]));
+    }
     return vectors;
   }
   return {os,embed};

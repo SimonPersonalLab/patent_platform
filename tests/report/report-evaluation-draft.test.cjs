@@ -7,7 +7,7 @@ const fs = require("node:fs"),
 const { z } = require("zod");
 const domain = require("../../src/modules/report/domain/evaluation-confirmation.ts");
 const { buildAuthorizationBasis, buildScopedAuthorizationBasis } = require("../../src/modules/report/domain/authorization-basis.ts");
-const { applyTargetCategoryEdits, targetCategoryEditsSchema } = require("../../src/modules/report/domain/manual-target-categories.ts");
+const { applyClassificationReview } = require("../../src/modules/report/server/classification-review.ts");
 const {
   createEvaluationDraftSaver,
 } = require("../../src/modules/report/client/evaluation-draft-saver.ts");
@@ -373,10 +373,7 @@ test("文献分析未改变时保留评估依据，变化后重算依据但保�
   const context = {
     passedReturnTarget: () => false,
     z,
-    classifiedReportPatentSchema: z.any(),
-    asRecord: (value) => value || {},
-    applyTargetCategoryEdits,
-    targetCategoryEditsSchema,
+    applyClassificationReview,
   };
   evaluate(`globalThis.run = ${execute.getText(file)}`, context);
   const kept = { patent: { id: "1" }, classification: { category: "A" } },

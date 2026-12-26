@@ -20,6 +20,7 @@ const KEYWORD_RECOMMENDATION_TEMPLATE = `你是一位资深的专利检索专家
 1. 区分同义词 similarTerms、同位词 coordinateTerms、上位词 upperConcepts、下位词 lowerConcepts。同义词指同一技术概念的不同名称，同位词指同一上位概念下的其他并列概念。每个词只放在一个分类中，不重复核心词。
 2. 核心词为中文时，在 englishTerms、abbreviations 中给出英文对译与缩写；核心词为英文时，在 similarTerms 中给出中文对译或中文同义词。
 3. 推荐技术对象、结构、具体效果（降温、均温、热失控防护）、部件、应用词及其对译、缩写；不得推荐模型预测控制/MPC、离散状态空间模型、递推最小二乘法/RLS等算法、数学模型、控制方法、抽象策略或空泛性能词。每一类给出 0 至 3 个专业、精准的词；没有可靠候选时返回空数组，不要编造或凑数。
+部件放入 componentTerms，具体技术手段放入 techniqueTerms，效果放入 effectTerms。不能因为同现就当作同义词。优先保留当前领域可直接替换核心词的专利用语，所有分组总计不超过20个。
 4. 输出合法 JSON。以“同步电动机”为例，输出 {{"upperConcepts":["交流电动机"],"lowerConcepts":["永磁同步电动机"],"similarTerms":["同步电机"],"coordinateTerms":["异步电动机"],"englishTerms":["synchronous motor"],"abbreviations":[]}}。
 
 请直接输出 JSON 结果，不要包含 Markdown 代码块标记（如 \`\`\`json），也不要包含开场白。`;
@@ -54,6 +55,9 @@ export type KeywordRecommendationGroups = {
   coordinateTerms: string[];
   englishTerms: string[];
   abbreviations: string[];
+  componentTerms?: string[];
+  techniqueTerms?: string[];
+  effectTerms?: string[];
 };
 
 export async function generateKeywords(params: {
@@ -88,6 +92,9 @@ export async function generateKeywords(params: {
       coordinateTerms: list(raw.coordinateTerms),
       englishTerms: list(raw.englishTerms),
       abbreviations: list(raw.abbreviations),
+      ...(Array.isArray(raw.componentTerms) && { componentTerms: list(raw.componentTerms) }),
+      ...(Array.isArray(raw.techniqueTerms) && { techniqueTerms: list(raw.techniqueTerms) }),
+      ...(Array.isArray(raw.effectTerms) && { effectTerms: list(raw.effectTerms) }),
     };
   } catch (error) {
     console.error("关键词推荐生成时发生错误:", error);

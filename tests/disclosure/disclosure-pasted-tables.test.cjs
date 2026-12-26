@@ -11,6 +11,7 @@ const { extractDisclosureWritingMaterial } = require("../../src/modules/disclosu
 const { extractDisclosureSections } = require("../../src/modules/disclosure/domain/material-sections.ts");
 const { applyModelResult } = require("../../src/modules/disclosure/domain/quality.ts");
 
+const { solutionDetectionStale } = require("../../src/modules/disclosure/domain/solution-findings.ts");
 const section = "technicalSolution";
 const cell = (text, rowSpan = 1, columnSpan = 1) => ({ text, rowSpan, columnSpan });
 const rows = [
@@ -27,10 +28,12 @@ test("用户粘贴的表格随正文保存到原章节，采用提取材料后�
   state.writingStep = 2;
   state.sections[section] = "流量控制方案正文。";
   state.sections.beneficialEffects = "有益效果正文。";
-  state.problemDetection = { sections: { ...state.sections }, issues: [] };
+  const issue = { section, severity: "warning", message: "方案问题检测：核对流量范围" };
+  state.problemDetection = { sections: { ...state.sections }, issues: [issue] };
   const paste = command();
   updatePastedTables(state, paste);
-  assert.equal(state.problemDetection, undefined);
+  assert.deepEqual(state.problemDetection.issues, [issue]);
+  assert.equal(solutionDetectionStale(state), true);
   assert.equal(state.writingStep, 2);
   const saved = stateSchema.parse(state);
   saved.tablePlacements = updateTablePlacements(saved, section, []);
@@ -49,6 +52,8 @@ test("用户粘贴的表格随正文保存到原章节，采用提取材料后�
   updatePastedTables(saved, remove);
   assert.deepEqual(saved.sources, []);
   assert.deepEqual(saved.tablePlacements, []);
+  assert.deepEqual(saved.problemDetection.issues, [issue]);
+  assert.equal(solutionDetectionStale(saved), false);
   assert.equal(saved.sections[section], "流量控制方案正文。");
 });
 

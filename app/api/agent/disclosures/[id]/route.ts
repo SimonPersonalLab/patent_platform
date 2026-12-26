@@ -31,14 +31,19 @@ export async function GET(_request: Request, context: Context) {
   }
 }
 export async function POST(request: Request, context: Context) {
+  let command;
+  try {
+    command = commandSchema.parse(await request.json());
+  } catch (error) {
+    return disclosureError(error);
+  }
   return cancellableRequest(request, await getAnonymousResourceId(), () => withProcessTrace("disclosure-action", () =>
-    handlePost(request, context),
-  ), { timeoutMs: disclosureActionTimeoutMs() });
+    handlePost(command, context),
+  ), { timeoutMs: disclosureActionTimeoutMs(command.action) });
 }
 
-async function handlePost(request: Request, context: Context) {
+async function handlePost(command: ReturnType<typeof commandSchema.parse>, context: Context) {
   try {
-    const command = commandSchema.parse(await request.json());
     const resourceId=await getAnonymousResourceId();
     const id=uuid.parse((await context.params).id);
     const extraction=await materialJob(resourceId,id);

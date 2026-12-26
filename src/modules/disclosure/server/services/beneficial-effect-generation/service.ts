@@ -1,3 +1,4 @@
+import type { TableEvidence } from "../../../domain/table-evidence";
 import { buildDisclosureSectionSuggestion } from "../section-optimization/service";
 
 type BenefitsInput = {
@@ -5,6 +6,7 @@ type BenefitsInput = {
   technicalSolution: string;
   userDraft: string;
   instruction?: string;
+  tables?: TableEvidence[];
 };
 
 export async function generateBeneficialEffects(
@@ -16,6 +18,7 @@ export async function generateBeneficialEffects(
     technicalSolution: params.technicalSolution,
     context: params.technicalBackground,
     instruction: params.instruction,
+    tables: params.tables,
   });
 }
 

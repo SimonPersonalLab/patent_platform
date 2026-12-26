@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { ParsedDisclosure } from "@/modules/disclosure/contracts/parsed";
 import { retrievalPlanSchema, retrievalRouteSchema, technicalConceptSchema, type RetrievalPlan } from "@/modules/patent-search/contracts/retrieval";
-import { reportFeatureFormula, reportSearchMode, applyReportFormula } from "../domain/report-keyword-formula";
+import { activeKeywords, configureModes, reportFeatureFormula, reportSearchMode, applyReportFormula } from "../domain/report-keyword-formula";
 import { featureSearchJson } from "./feature-search-model";
 import { prepareFeatureSchemeReview } from "./branch-targets";
 import { parsePatentFormula } from "@/modules/patent-search/domain/formula";
@@ -439,23 +439,22 @@ relation只能使用以下九种：
       if (!keywords.length) warnings.push(`${feature.id}：未取得可回查该特征的关键词，已保留特征描述，请在该条目补充1至8个关键词后继续。`);
       if (keywords.length > 6) warnings.push(`${feature.id}：关键词超过建议的6个，请按技术概念和检索价值核对，系统未自动截断。`);
       if (supplied.some(word => keywords.some(keyword => normalize(keyword) === normalize(refineKeyword(word)) && normalize(keyword) !== normalize(word)))) warnings.push(`${feature.id}：部分关键词已删除过程定语或泛化尾词，请核对精炼后的技术含义。`);
-      return buildFeatureQuery({ id: `feature-${feature.id}`, featureId: feature.id, purpose: "SEMANTIC", label: `${feature.id} 技术特征检索`,
-        keywords, keywordGroups, keywordStatus: extractedKeywords.length && !unlocated.has(feature.id) ? "ready" : "needs_confirmation", keywordMatch: "any", ipcCodes: codes, searchMode: "keywords",
+      return buildFeatureQuery(configureModes({ id: `feature-${feature.id}`, featureId: feature.id, purpose: "SEMANTIC", label: `${feature.id} 技术特征检索`,
+        keywords, keywordGroups, keywordStatus: extractedKeywords.length && !unlocated.has(feature.id) ? "ready" : "needs_confirmation", keywordMatch: "any", ipcCodes: codes,
         suggestedSynonyms: [...new Set(suggestions.get(feature.id)?.synonyms || [])], suggestedRelatedTerms: [...new Set(suggestions.get(feature.id)?.relatedTerms || [])],
         keywordCandidates: suggestions.get(feature.id)?.candidates || [],
         concepts: suggestions.get(feature.id)?.concepts,
         initialRecommendation: reviews.get(feature.id),
         ipcCandidates: codes.map(code => ({ code, validationStatus: "FORMAT_VALID_VERSION_UNVERIFIED" as const })),
-        formula: keywords.length ? reportFeatureFormula({ keywords, keywordGroups, ipcCodes: codes, searchMode: "keywords" }) : "",
         semanticQuery: `${feature.text}\n关键词：${keywords.join("；")}`,
-      });
+      }));
     }),
   });
   if (retryRoute) {
     const generated = plan.routes[0];
     const draft = { ...generated, id: retryRoute.id, ipcCodes: retryRoute.ipcCodes,
-      ipcCandidates: retryRoute.ipcCandidates, searchMode: retryRoute.searchMode, formula: "" };
-    const updated = generated.keywords.length ? buildFeatureQuery({ ...draft, formula: reportFeatureFormula(draft) }) : retryRoute;
+      ipcCandidates: retryRoute.ipcCandidates, searchModes: retryRoute.searchModes, groupConnector: retryRoute.groupConnector, formula: "" };
+    const updated = generated.keywords.length ? buildFeatureQuery(configureModes(draft)) : retryRoute;
     plan.routes = parsed.routes.map(route => route.id === retryRoute.id ? updated : route);
   }
   assertOperationActive();
@@ -512,12 +511,15 @@ export function confirmFeatureSearchPlan(plan: unknown, disclosure?: ParsedDiscl
     ids.add(route.id); features.add(feature.id);
     route.purpose = "SEMANTIC";
     route.keywordStatus = "ready";
-    route.semanticQuery = `${feature.text}\n关键词：${route.keywords.join("；")}`;
+    route.semanticQuery = route.searchModes ? feature.text : `${feature.text}\n关键词：${route.keywords.join("；")}`;
     route.searchMode = reportSearchMode(route);
     if (route.searchMode !== "keywords" && !route.ipcCodes.length) throw new Error(`${feature.id} 的检索方式需至少一个IPC分类号。`);
-    route.formula = reportFeatureFormula(route);
-    parsePatentFormula(route.formula || "");
-    parsed.routes[index] = buildFeatureQuery(route, true);
+    if (route.searchModes?.some(type => type !== "ipc") && !activeKeywords(route).length)
+      throw new Error(feature.id + " 请至少选中一个关键词");
+    const confirmed = buildFeatureQuery(route, true);
+    confirmed.formula = reportFeatureFormula(confirmed);
+    parsePatentFormula(confirmed.formula);
+    parsed.routes[index] = confirmed;
   }
   return retrievalPlanSchema.parse(parsed);
 }

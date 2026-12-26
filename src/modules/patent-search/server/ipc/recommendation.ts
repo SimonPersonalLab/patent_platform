@@ -1,22 +1,37 @@
+import type { Exclusion } from "../search/recommendation-corpus";
 import { operationSignal } from "@/infrastructure/operations/cancellation";
+import { embedTokenHubTexts, isTokenHubVL, TokenHubEmbeddingError } from "@/infrastructure/ai/tokenhub-embedding";
 import { ipcVectorStore, readIpcCatalog } from "./ipc-redis";
 import { createHash, randomUUID } from "node:crypto";
+import { endianness } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { IpcDiagnosticError, ipcFailureCode, type IpcDiagnosticCode } from "./diagnostics";
 
-import { prepareIpcRanking, rankIpc, terms, specific, type IpcEvidence } from "@/modules/patent-search/server/ipc/rank";
+import { prepareIpcRanking, rankIpc, terms, specific, type IpcEvidence, type IpcReplay } from "@/modules/patent-search/server/ipc/rank";
 
 export async function embed(texts: string[], signal?: AbortSignal) {
   const env = process.env;
   const model = env.PATENT_EMBEDDING_MODEL || env.OPENAI_EMBEDDING_MODEL;
   const base = env.PATENT_EMBEDDING_BASE_URL || env.OPENAI_EMBEDDING_BASE_URL;
   if (!model || !base || /^your-/i.test(model)) return undefined;
-  const key = env.PATENT_EMBEDDING_API_KEY || env.OPENAI_EMBEDDING_API_KEY || env.OPENAI_API_KEY || "not-required";
+  const embeddingKey = env.PATENT_EMBEDDING_API_KEY || env.OPENAI_EMBEDDING_API_KEY;
   const maxAttempts = process.env.IPC_OFFLINE_VECTOR_BUILD === "1" ? 5 : 1;
+  if (isTokenHubVL(model, base)) {
+    if (!embeddingKey) throw new IpcDiagnosticError("IPC_VECTOR_AUTH");
+    try {
+      return await embedTokenHubTexts(texts, { model, base, key: embeddingKey }, signal, maxAttempts > 1);
+    } catch (error) {
+      if (!(error instanceof TokenHubEmbeddingError)) throw error;
+      if (error.status === 200) throw new IpcDiagnosticError("IPC_VECTOR_FORMAT");
+      throw Object.assign(new IpcDiagnosticError([401, 403].includes(error.status) ? "IPC_VECTOR_AUTH" : "IPC_VECTOR_HTTP"),
+        { httpStatus: error.status, retryAfter: error.retryAfter });
+    }
+  }
+  const key = embeddingKey || env.OPENAI_API_KEY || "not-required";
   const url = base.replace(/\/+$/, "") + "/embeddings";
   let response: Response | undefined;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const timeout = AbortSignal.timeout(8000);
+    const timeout = AbortSignal.timeout(maxAttempts > 1 ? 120_000 : 8000);
     try {
       response = await fetch(url, {
         method: "POST",
@@ -35,7 +50,10 @@ export async function embed(texts: string[], signal?: AbortSignal) {
     await delay(1000 * 2 ** (attempt - 1), undefined, { signal });
   }
   if (!response) throw new IpcDiagnosticError("IPC_VECTOR_CONNECTION");
-  if (!response.ok) throw new IpcDiagnosticError([401, 403].includes(response.status) ? "IPC_VECTOR_AUTH" : "IPC_VECTOR_HTTP");
+  if (!response.ok) {
+    const error = new IpcDiagnosticError([401, 403].includes(response.status) ? "IPC_VECTOR_AUTH" : "IPC_VECTOR_HTTP");
+    throw Object.assign(error, { httpStatus: response.status });
+  }
   let data: unknown;
   try { data = (await response.json()).data; } catch { throw new IpcDiagnosticError("IPC_VECTOR_FORMAT"); }
   if (!Array.isArray(data) || data.length !== texts.length) throw new IpcDiagnosticError("IPC_VECTOR_FORMAT");
@@ -44,10 +62,122 @@ export async function embed(texts: string[], signal?: AbortSignal) {
   return vectors;
 }
 
-function unitVector(value: unknown) {
+// 只缓存在线查询，不参与字典构建。缓存键按模型、版本、凭据隔离，不保存明文。
+const queries = new Map<string, { expires: number; vector: number[] }>();
+let active = 0, cooldown = 0, reducedUntil = 0;
+const waiting = new Set<() => void>();
+async function reserveRequest(signal?: AbortSignal) {
+  while (!signal?.aborted && Date.now() >= cooldown) {
+    if (active < (Date.now() < reducedUntil ? 3 : 8)) {
+      active++;
+      return true;
+    }
+    await new Promise<void>(resolve => {
+      const resume = () => {
+        waiting.delete(resume);
+        signal?.removeEventListener("abort", resume);
+        resolve();
+      };
+      waiting.add(resume);
+      signal?.addEventListener("abort", resume, { once: true });
+    });
+  }
+  return false;
+}
+
+export async function recommendationVectors(texts: string[], signal?: AbortSignal, onFailure?: (error: unknown) => void) {
+  signal?.throwIfAborted();
+  const result = new Map<string, number[]>();
+  const env = process.env, model = embeddingKey();
+  if (!model) return result;
+  const single = isTokenHubVL(env.PATENT_EMBEDDING_MODEL || env.OPENAI_EMBEDDING_MODEL || "",
+    env.PATENT_EMBEDDING_BASE_URL || env.OPENAI_EMBEDDING_BASE_URL || "");
+  const identity = JSON.stringify([model, env.PATENT_EMBEDDING_API_KEY || env.OPENAI_EMBEDDING_API_KEY || env.OPENAI_API_KEY]);
+  const pending = [...new Set(texts)].flatMap(text => {
+    const key = createHash("sha256").update(identity).update(text).digest("hex");
+    const cached = single ? queries.get(key) : undefined;
+    if (!cached || cached.expires <= Date.now()) return [{ text, key }];
+    result.set(text, cached.vector);
+    return [];
+  });
+  let next = 0, failure: unknown;
+  async function worker() {
+    const size = single ? 1 : 10;
+    while (next < pending.length && !signal?.aborted) {
+      if (single && !await reserveRequest(signal)) {
+        failure ||= new IpcDiagnosticError("IPC_VECTOR_HTTP");
+        return;
+      }
+      try {
+        if (next >= pending.length || signal?.aborted) return;
+        const batch = pending.slice(next, next + size);
+        next += size;
+        const values = await embed(batch.map(x => x.text), signal);
+        values?.forEach((vector, i) => {
+          const { text, key } = batch[i];
+          result.set(text, vector);
+          if (!single) return;
+          if (queries.size >= 256) queries.delete(queries.keys().next().value!);
+          queries.set(key, { vector, expires: Date.now() + 120_000 });
+        });
+      } catch (error) {
+        failure ||= error;
+        const http = error as { httpStatus?: number; retryAfter?: number };
+        if (single && http.httpStatus === 429) {
+          cooldown = Math.max(cooldown, Date.now() + Math.min(120, Math.max(1, http.retryAfter || 5)) * 1000);
+          reducedUntil = cooldown + 60_000;
+        }
+        if (http.httpStatus === 401 || http.httpStatus === 403) return;
+      } finally {
+        if (single) {
+          active--;
+          if (Date.now() < cooldown) waiting.forEach(resume => resume());
+          else waiting.values().next().value?.();
+        }
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(pending.length, single ? 8 : 1) }, worker));
+  if (failure) onFailure?.(failure);
+  return result;
+}
+
+export function unitVector(value: unknown) {
   if (!Array.isArray(value) || !value.length || !value.every(Number.isFinite)) return undefined;
   const norm = Math.sqrt(value.reduce((sum, n) => sum + n * n, 0));
   return norm > 0 && Number.isFinite(norm) ? Float32Array.from(value, n => n / norm) : undefined;
+}
+
+// 可选的紧凑存储保留排序实际使用的每一个 Float32 位，旧版 JSON 数组仍可读取。
+const compactPrefix = "f32le-v1:";
+export function encodeIpcVector(vector: Float32Array) {
+  if (process.env.IPC_REDIS_VECTOR_FORMAT !== "f32le") return JSON.stringify(Array.from(vector));
+  const bytes = Buffer.from(vector.buffer, vector.byteOffset, vector.byteLength);
+  const payload = endianness() === "LE" ? bytes : Buffer.from(bytes).swap32();
+  return compactPrefix + payload.toString("base64");
+}
+
+export function decodeIpcVector(value: string | null) {
+  if (!value) return;
+  let vector: Float32Array | undefined;
+  if (value.startsWith(compactPrefix)) {
+    const encoded = value.slice(compactPrefix.length);
+    const bytes = Buffer.from(encoded, "base64");
+    if (!bytes.length || bytes.length % 4 || bytes.toString("base64") !== encoded) return;
+    if (endianness() !== "LE") bytes.swap32();
+    vector = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4);
+    let norm = 0;
+    for (const v of vector) norm += v * v;
+    if (!Number.isFinite(norm) || Math.abs(norm - 1) > 0.0001) return;
+  } else {
+    try { vector = unitVector(JSON.parse(value)); } catch { return; }
+  }
+  const env = process.env;
+  if (vector?.length !== 4096 && isTokenHubVL(
+    env.PATENT_EMBEDDING_MODEL || env.OPENAI_EMBEDDING_MODEL || "",
+    env.PATENT_EMBEDDING_BASE_URL || env.OPENAI_EMBEDDING_BASE_URL || "",
+  )) return;
+  return vector;
 }
 
 type Catalog = Awaited<ReturnType<typeof readIpcCatalog>>;
@@ -82,13 +212,11 @@ async function loadVectors(catalog: Catalog, modelKey: string, vectors: Map<stri
     if (store) {
       const values = await store.redis.hmget(store.key, ...fields);
       for (const [i, entry] of batch.entries()) {
-        try {
-          const vector = unitVector(JSON.parse(values[i] || "null"));
-          if (vector) {
-            vectors.set(entry.code, { text: entry.text, vector });
-            if (stagingKey && values[i]) staged.push(fields[i], values[i]);
-          }
-        } catch { /* 损坏的缓存项按缺失处理。 */ }
+        const vector = decodeIpcVector(values[i]);
+        if (!vector) continue;
+        vectors.set(entry.code, { text: entry.text, vector });
+        if (stagingKey) staged.push(fields[i], process.env.IPC_REDIS_VECTOR_FORMAT === "f32le"
+          ? encodeIpcVector(vector) : values[i]!);
       }
     }
     if (cacheOnly) return;
@@ -104,7 +232,8 @@ async function loadVectors(catalog: Catalog, modelKey: string, vectors: Map<stri
       for (const [i, entry] of missing.entries()) {
         const vector = unitVector(result[i]);
         if (!vector) throw new Error("IPC 字典向量格式无效");
-        if (stagingKey) staged.push(vectorField(entry, modelKey), JSON.stringify(result[i]));
+        if (stagingKey) staged.push(vectorField(entry, modelKey), process.env.IPC_REDIS_VECTOR_FORMAT === "f32le"
+          ? encodeIpcVector(vector) : JSON.stringify(result[i]));
         vectors.set(entry.code, { text: entry.text, vector });
       }
     }
@@ -136,12 +265,18 @@ async function loadVectors(catalog: Catalog, modelKey: string, vectors: Map<stri
   if (failure?.status === "rejected") throw failure.reason;
 }
 
-function embeddingKey() {
-  const env = process.env;
+function embeddingKey(env: NodeJS.ProcessEnv = process.env) {
   const model = env.PATENT_EMBEDDING_MODEL || env.OPENAI_EMBEDDING_MODEL;
   const base = env.PATENT_EMBEDDING_BASE_URL || env.OPENAI_EMBEDDING_BASE_URL;
   if (!model || !base || /^your-/i.test(model)) return undefined;
   return JSON.stringify([base.replace(/\/+$/, ""), model, env.PATENT_EMBEDDING_VERSION]);
+}
+
+// 本机评测缓存与 Redis 使用同一套模型、版本和字典文本标识。
+export function ipcVectorFields(entries: Catalog, env: NodeJS.ProcessEnv) {
+  const key = embeddingKey(env);
+  if (!key) return [];
+  return entries.map(entry => vectorField(entry, key));
 }
 
 export async function checkIpcVectors() {
@@ -154,9 +289,7 @@ export async function checkIpcVectors() {
   for (let offset = 0; offset < catalog.length; offset += redisBatchSize) {
     const fields = catalog.slice(offset, offset + redisBatchSize).map(entry => vectorField(entry, key));
     for (const value of await store.redis.hmget(store.key, ...fields)) {
-      try {
-        if (value && unitVector(JSON.parse(value))) ready++;
-      } catch { /* 无法解析的缓存项按缺失处理。 */ }
+      if (decodeIpcVector(value)) ready++;
     }
   }
   return { ready, total: catalog.length };
@@ -228,6 +361,7 @@ export function warmIpcIndex() {
 }
 
 type RecommendOptions = {
+  evaluation?: { requireSemantic?: boolean; exclude?: Exclusion; capture: (replay: IpcReplay) => void };
   signal?: AbortSignal;
   /** 明确提供时，以这些词作为本次主题，topic 中的其他文字仅供消歧。 */
   keywords?: readonly string[];
@@ -255,28 +389,30 @@ async function recommendDictionaryIpc(
   const corpus = startIndex(catalog);
   if (!corpus) options.onDiagnostic?.("IPC_VECTOR_NOT_CONFIGURED");
   const words = options.keywords?.length ? [...options.keywords] : [focus];
-  const neighbors = options.useCorpus !== false && process.env.OPENSEARCH_URL
-    ? import("@/modules/patent-search/server/search/recommendation-corpus")
-      .then(({ similarPatents }) => similarPatents(words, feature, signal))
-      .catch(() => undefined)
-    : undefined;
   const combination = options.objectMethod?.trim() || (words.length > 1 ? words.slice(0, 2).join(" ") : "");
   const inputs = [...new Set([focus, feature, combination].filter(Boolean))];
+  const embeddings = corpus ? recommendationVectors(inputs, signal, error => options.onDiagnostic?.(ipcFailureCode(error, "vector")))
+    : Promise.resolve(new Map<string, number[]>());
+  const neighbors = options.useCorpus !== false && process.env.OPENSEARCH_URL
+    ? import("@/modules/patent-search/server/search/recommendation-corpus")
+      .then(({ similarPatents }) => similarPatents(words, feature, signal, options.evaluation?.exclude, !!options.evaluation,
+        embeddings.then(values => values.get(feature)), options.evaluation?.requireSemantic))
+      .catch(() => undefined)
+    : undefined;
   const vectors = new Map<string, Float32Array>();
-  if (corpus) try {
-    const result = await embed(inputs, signal);
-    result?.forEach((value, index) => {
-      const vector = unitVector(value);
-      if (vector) vectors.set(inputs[index], vector);
-    });
-  } catch (error) { signal?.throwIfAborted(); options.onDiagnostic?.(ipcFailureCode(error, "vector")); }
+  for (const [text, value] of await embeddings) {
+    const vector = unitVector(value);
+    if (vector) vectors.set(text, vector);
+  }
   signal?.throwIfAborted();
   if (corpus?.failure) options.onDiagnostic?.(corpus.failure);
   else if (corpus && corpus.vectors.size < catalog.length) options.onDiagnostic?.("IPC_VECTOR_BUILDING");
   const nearby = await neighbors;
   signal?.throwIfAborted();
+  if (options.evaluation && !nearby) throw new Error("相似专利统计不可用");
   const ranked = rankIpc(catalog, {
-    tokens, background, words, contextText: background ? feature : undefined, core: vectors.get(focus), feature: vectors.get(feature),
+    capture: options.evaluation?.capture,
+    tokens, background, words, contextText: background ? feature : undefined, core: vectors.get(focus) || vectors.get(feature), feature: vectors.get(feature) || vectors.get(focus),
     combination: vectors.get(combination), vectors: corpus?.vectors, nearby,
   });
   if (ranked.incompatible) options.onDiagnostic?.("IPC_VECTOR_FORMAT");
@@ -301,8 +437,9 @@ export async function recommendIPC(topic: string, maxCount = 5, options: Recomme
   let catalog: Catalog | undefined;
   try {
     const items = await recommendDictionaryIpc({ focus, feature: query || focus, tokens, background }, count, { ...options, signal }, value => { catalog = value; });
-    if (items.length) return items;
+    if (items.length || options.evaluation) return items;
   } catch (error) {
+    if (options.evaluation) throw error;
     signal?.throwIfAborted();
     options.onDiagnostic?.(ipcFailureCode(error, "redis"));
   }

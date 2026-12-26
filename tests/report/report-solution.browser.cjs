@@ -56,7 +56,7 @@ test("检索报告沿用本次输入材料提取的技术方案", async t => {
       }
       if (!body.manualSearch) return respond(route, body, "strategy", body);
       calls.searches.push(body);
-      return respond(route, { manualSearch: body.manualSearch, disclosure: { technicalSolution: body.technicalSolution },
+      return respond(route, { manualSearch: body.manualSearch, retrievalPlan: body.featurePlan, disclosure: { technicalSolution: body.technicalSolution },
         searchResult: { items: [item], total: 1 } }, "document-selection", { items: [item] });
     });
     await page.route("**/api/agent/reports/*/resume", route => {
@@ -242,7 +242,9 @@ test("检索报告沿用本次输入材料提取的技术方案", async t => {
     const cell = page.getByRole("cell", { name: /支路调节方式不同/ });
     await cell.waitFor();
     assert.equal(await page.getByRole("button", { name: /修改报告材料|补充专利文献|复制完整检索式/ }).count(), 0);
-    assert.equal(await page.getByLabel("检索式正文").textContent(), state.generatedFormula);
+    assert.equal(await page.getByText("完整检索式", { exact: true }).count(), 0);
+    assert.equal(await page.getByLabel("检索式正文").count(), 0);
+    assert.equal(await page.getByText(state.generatedFormula, { exact: true }).count(), 0);
     const category = page.getByRole("combobox", { name: item.title + "的专利类型" });
     await category.click();
     await page.getByRole("option", { name: "不纳入报告" }).click();
@@ -387,7 +389,6 @@ test("检索报告沿用本次输入材料提取的技术方案", async t => {
     await button("技术方案").click();
     await button("检索式").click();
     await button("生成检索式").click();
-    await button("确认").click();
     assert.ok(await button("专利检索结果").isDisabled());
     await page.locator("#manual-query").fill("无匹配的检索词");
     await page.route("**/api/agent/reports", route => respond(route, {
@@ -474,6 +475,10 @@ test("检索报告沿用本次输入材料提取的技术方案", async t => {
       assert.ok(left.x >= field.x && Math.abs(right.x + right.width - field.x - field.width) < 1);
       await latest.click();
       await checkSolution();
+      await target.fill("");
+      await target.fill("调整后的比对方案");
+      await button("重置待比对的技术方案").click();
+      await checkSolution();
       if (source === "text") await page.setViewportSize(viewport);
       await tab("专利检索");
       await page.locator("#manual-query").fill("电池散热");
@@ -501,7 +506,6 @@ test("检索报告沿用本次输入材料提取的技术方案", async t => {
     await button("生成检索式").click();
     await page.getByRole("heading", { name: "检索式", exact: true }).waitFor();
     await button("生成检索式").click();
-    await button("确认").click();
     assert.ok(await button("专利检索结果").isDisabled());
     await button("检索专利").click();
     await page.getByRole("checkbox", { name: /选择专利/ }).check();
@@ -516,11 +520,26 @@ test("检索报告沿用本次输入材料提取的技术方案", async t => {
     assert.equal(calls.parses.length, 1);
     await button("带入报告").click();
     await checkSolution();
-    assert.equal(await target.isEditable(), false);
-    assert.equal(calls.searches.length, 0);
+    assert.equal(await target.isEditable(), true);
+    await button("清空待比对的技术方案").click();
+    assert.equal(await target.inputValue(), "");
+    assert.ok(await button("生成检索报告").isDisabled());
+    await button("重置待比对的技术方案").click();
+    await checkSolution();
+    assert.equal(calls.searches.length, 1);
+    assert.equal(calls.searches[0].manualSearch.exploration.mode, "hybrid");
+    assert.equal(calls.searches[0].manualSearch.exploration.semanticText, calls.searches[0].featurePlan.features[0].text);
+    assert.equal(calls.searches[0].technicalSolution, solution);
+    assert.equal(calls.searches[0].featurePlan.features[0].id, "F1");
     await Promise.all([page.waitForResponse("**/api/agent/reports/*/resume"), button("生成检索报告").click()]);
     assert.deepEqual(calls.submissions[0].selectedPatentIds, ["D1"]);
     assert.equal(calls.submissions[0].technicalSolution, undefined);
+    await target.fill("");
+    const changed = "根据电池模组的温度变化调节各并联支路中的冷却液流量。";
+    await target.fill(changed);
+    await Promise.all([page.waitForResponse("**/api/agent/reports/*/resume"), button("生成检索报告").click()]);
+    assert.deepEqual(calls.submissions[1].selectedPatentIds, ["D1"]);
+    assert.equal(calls.submissions[1].technicalSolution, changed);
   });
   await t.test("未生成检索式时按需提取一次，切换文件和关键词保留独立报告草稿", async t => {
     const { page, tab, button, calls, target, checkSolution } = await workspace(t);

@@ -11,9 +11,11 @@ export function KeywordEvidence({ entries, selected }: { selected: string[]; ent
       const { counts, score, sources, similarity, domain } = evidence;
       return <div key={term}>
         <p className="font-medium text-foreground">{term} · {sources.join("、")} · 综合分 {score}
+          {evidence.role && ` · ${evidence.role}`}
           {similarity !== undefined && ` · 语义相似度 ${similarity.toFixed(3)}`}</p>
         {counts ? <p>全库 {counts.documents}/{counts.population} 篇，标题 {counts.title}、摘要 {counts.abstract}、权利要求 {counts.claims}，
           共现 {counts.together}，新增 {counts.additional}
+          {counts.additionalInDomain !== undefined && `，其中同领域 ${counts.additionalInDomain} 篇`}
           {counts.domain !== undefined && `，${domain.join("、")} 领域 ${counts.domain} 篇`}</p> : <p>专利库统计暂不可用</p>}
       </div>;
     })}

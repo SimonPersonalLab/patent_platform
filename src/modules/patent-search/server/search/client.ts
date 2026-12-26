@@ -1,4 +1,5 @@
 import type { PatentSearchConfig } from "./config";
+import { embedTokenHubTexts, isTokenHubVL } from "@/infrastructure/ai/tokenhub-embedding";
 
 import type { Json } from "../../contracts/opensearch";
 export type { Json } from "../../contracts/opensearch";
@@ -101,6 +102,9 @@ export async function embedPatentQuery(
 ): Promise<number[]> {
   if (!config.embeddingModel || !config.embeddingKey)
     throw new Error("专利查询 Embedding 配置不完整");
+  const { embeddingModel: model, embeddingUrl: base, embeddingKey: key } = config;
+  if (isTokenHubVL(model, base))
+    return (await embedTokenHubTexts([text], { model, base, key }, signal))[0];
   const response = await fetch(
     `${config.embeddingUrl.replace(/\/$/, "")}/embeddings`,
     {

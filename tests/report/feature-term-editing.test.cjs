@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const { retrievalRouteSchema } = require("../../src/modules/patent-search/contracts/retrieval.ts");
 const {
   addReportIpc, addReportKeywords, addedReportKeywords, applyReportFormula, readReportFormula,
+  featureIpcOptions, renameReportTerm, selectFeatureIpc,
   rememberReportTerms, removeReportTerm, removeReportTerms, reportFeatureFormula, resetReportTerms,
   setReportSearchMode, toggleReportExpansion,
 } = require("../../src/modules/report/domain/report-keyword-formula.ts");
@@ -14,6 +15,43 @@ const original = () => ({
   ipcCandidates: [{ code: "G01S17/00", validationStatus: "FORMAT_VALID_VERSION_UNVERIFIED" }],
 });
 const edit = (route, transform, ...args) => rememberReportTerms(route, transform(route, ...args));
+
+test("新增 IPC 候选可恢复、去重和勾选，删除来源词时只清理未选的独有候选", () => {
+  const base = edit(original(), addReportKeywords, "测距、定位");
+  const route = retrievalRouteSchema.parse(JSON.parse(JSON.stringify({ ...base, ipcSuggestions: [
+    { keyword: "测距", codes: ["G01S17/00", "G01C", "G05D", "G06F"] },
+    { keyword: "定位", codes: ["G05D", "G01B"] },
+  ] })));
+  const options = featureIpcOptions(route);
+  assert.deepEqual(options, ["G01S17/00", "G01C", "G05D", "G06F", "G01B"]);
+  assert.equal(reportFeatureFormula(route), reportFeatureFormula(base));
+  const selected = edit(route, selectFeatureIpc, "G06F", true);
+  assert.deepEqual(featureIpcOptions(selected, options), options);
+  assert.deepEqual(featureIpcOptions(retrievalRouteSchema.parse(selected)), options);
+  assert.deepEqual(selected.ipcCodes, ["G06F"]);
+  assert.match(reportFeatureFormula(selected), /G06F/);
+  const pruned = edit(selected, removeReportTerm, "keyword", "测距");
+  assert.deepEqual(pruned.ipcCodes, ["G06F"]);
+  assert.deepEqual(featureIpcOptions(pruned, options), ["G01S17/00", "G05D", "G06F", "G01B"]);
+  const unchecked = edit(selected, selectFeatureIpc, "G06F", false);
+  assert.deepEqual(featureIpcOptions(unchecked, options), options);
+  assert.deepEqual(featureIpcOptions(edit(unchecked, removeReportTerm, "keyword", "测距")), ["G01S17/00", "G05D", "G01B"]);
+  assert.deepEqual(featureIpcOptions(resetReportTerms(selected)), original().ipcCodes);
+});
+
+test("在同一个列表里编辑或移除推荐 IPC 不会自动勾选，已删除的候选不重复出现", () => {
+  const base = edit(original(), renameReportTerm, "keyword", "点云", "定位");
+  const route = { ...base, ipcSuggestions: [{ keyword: "定位", codes: ["G01C", "G05D"] }] };
+  const renamed = edit(route, renameReportTerm, "ipc", "G01C", "G01B");
+  assert.deepEqual(featureIpcOptions(renamed), ["G01S17/00", "G01B", "G05D"]);
+  assert.equal(reportFeatureFormula(renamed), reportFeatureFormula(base));
+  assert.throws(() => renameReportTerm(renamed, "ipc", "G01B", "G05D"), /已存在/);
+  const removed = edit(renamed, removeReportTerm, "ipc", "G05D");
+  assert.deepEqual(removed.ipcSuggestions, [{ keyword: "定位", codes: [] }]);
+  assert.deepEqual(featureIpcOptions(removed), ["G01S17/00", "G01B"]);
+  const manual = edit(route, applyReportFormula, '"激光雷达" AND NOT "定位"');
+  assert.deepEqual(manual.ipcSuggestions, []);
+});
 
 test("仅新增且未取消的词触发推荐，取消同义词不会触及独立组或显式添加的 IPC", () => {
   const base = original();

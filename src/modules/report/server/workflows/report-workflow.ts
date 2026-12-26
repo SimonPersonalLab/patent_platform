@@ -5,7 +5,8 @@ import { preparationCall } from "@/modules/patent-search/server/preparation-budg
 import { modelTimeout } from "@/infrastructure/ai/runtime-config";
 import { createStep, createWorkflow } from "@mastra/core/workflows";
 import { z } from "zod";
-import { applyTargetCategoryEdits, targetCategoryEditsSchema } from "../../domain/manual-target-categories";
+import { classificationReason } from "../../domain/manual-target-categories";
+import { applyClassificationReview } from "../classification-review";
 import { requiresStructuredClassificationReview } from "@/modules/report/domain/structure-classification-policy";
 import { prepareFeatureSchemeReview, readPreparedSchemeReview, schemeEvidenceFeatures } from "@/modules/report/server/branch-targets";
 import { classifyAgentTargets } from "@/modules/report/server/agent-target-classification";
@@ -22,14 +23,14 @@ import {
   type CandidateScreening,
 } from "@/modules/report/server/services/document-relevance-classification/service";
 import { getPatentComparisonMaterials } from "@/modules/patents/server/repository";
-import { searchPatents } from "@/modules/patent-search/server/services/patent-search/service";
+import { sharedSearch } from "@/modules/patent-search/domain/search-units";
 import {
   buildRetrievalPlan,
   filterScreenedCandidates,
 } from "@/modules/patent-search/server/services/retrieval-plan/service";
 import { generateFormula } from "@/modules/patent-search/server/services/search-formula-generation/service";
 import { streamConclusion } from "@/modules/report/server/services/conclusion-generation/service";
-import { parseDocumentSelection } from "../../domain/document-selection";
+import { parseDocumentSelection, solutionDisclosure } from "../../domain/document-selection";
 import { preclassifyRetrievalCandidates } from "../../domain/retrieval-preclassification";
 import { retrieveManualPatents } from "../manual-search";
 import { selectAutomaticPatentIds, mergeReferenceClassifications } from "../reference-selection";
@@ -42,14 +43,14 @@ import { buildAuthorizationBasis, buildScopedAuthorizationBasis } from "@/module
 import { assessReportEnforceability } from "../services/enforceability-assessment/service";
 import { buildReportConclusionInput } from "@/modules/report/domain/conclusion";
 import { confirmFeatureSearchPlan, featurePlanFormula } from "../feature-search-plan";
-import { retrieveReportFeatures, rankReportFeatureCandidates } from "../feature-search";
+import { featureStrategy } from "../../domain/result-sources";
+import { rankReportFeatureCandidates } from "../feature-search";
 import { queryFeatures } from "../../domain/feature-query-scope";
 import { reportIpcCodes } from "../../domain/report-keyword-formula";
 import { CLASSIFICATION_RULE_VERSION } from "../../domain/classification-policy";
 import { patentSearchStrategySchema, searchStrategySchema } from "../../../patent-search/contracts/agent";
 import { generatePatentSearchStrategy } from "../../../patent-search/server/search-strategy/service";
 import {
-  classifiedReportPatentSchema,
   reportApprovalSchema,
   reportSuspendPayloadSchema,
   reportWorkflowContextSchema,
@@ -244,7 +245,7 @@ const confirmStrategyStep = createStep({
     }
     const strategy = {
       ...searchStrategySchema.parse(data.strategy || inputData.strategy),
-      // 检索报告只展示最相关的十篇候选；常规专利检索不受此限制。
+      // 首页条数与检索结果总量分开。
       limit: 10,
     };
     const formula = data.generatedFormula !== undefined
@@ -274,27 +275,18 @@ const searchPatentsStep = createStep({
   execute: async ({ inputData }) => {
     if (inputData.searchResult && inputData.retrievalRounds) return inputData;
     if (inputData.manualSearch) return retrieveManualPatents(inputData, inputData.manualSearch);
-    if (inputData.retrievalPlan?.mode === "feature-semantic") return retrieveReportFeatures(inputData);
+    if (inputData.retrievalPlan?.mode === "feature-semantic") {
+      const manualSearch = featureStrategy(inputData.retrievalPlan);
+      return retrieveManualPatents({ ...inputData, manualSearch }, manualSearch);
+    }
     const strategy = searchStrategySchema.parse(inputData.strategy);
     const plan =
       inputData.retrievalPlan ||
       buildRetrievalPlan(inputData.disclosure, strategy);
     const formula = z.string().trim().min(1).max(2000).parse(inputData.generatedFormula);
-    const expression = parsePatentFormula(formula);
-    // 只执行用户确认的表达式，不再叠加关键词、IPC 条件或多路补充召回。
-    const result = await searchPatents({
-      formula, sortBy: "relevance", limit: 10, offset: 0,
-      ...(expression.type === "or" ? { traceFormulaGroups: true } : {}),
-    });
-    const items = result.items.slice(0, 10).map((item) => ({
-      ...item, retrievalRouteIds: item.retrievalRouteIds?.length ? item.retrievalRouteIds : ["confirmed-formula"],
-    }));
-    return {
-      ...inputData,
-      retrievalPlan: plan,
-      retrievalRounds: [{ routeId: "confirmed-formula", label: "按已确认检索式检索", status: "completed" as const, total: result.total, returned: items.length }],
-      searchResult: { total: result.total, limit: 10, offset: 0, items },
-    };
+    const manualSearch = sharedSearch({ ...strategy, formula, keywords: [], ipcCodes: [], keywordGroups: undefined,
+      keywordExpression: undefined, excludedKeywords: [], sortBy: "relevance" });
+    return retrieveManualPatents({ ...inputData, retrievalPlan: plan, manualSearch }, manualSearch);
   },
 });
 
@@ -394,13 +386,14 @@ const selectDocumentsStep = createStep({
     }
     const additionalPatents = reportWorkflowContextSchema.shape.additionalPatents.parse(asRecord(resumeData.data).additionalPatents) || [];
     const available = [...candidates, ...additionalPatents];
-    const selection = parseDocumentSelection(resumeData.data, available, !!(inputData.manualSearch || inputData.directReport));
+    const selection = parseDocumentSelection(resumeData.data, available, !!(inputData.manualSearch || inputData.directReport) && !(inputData.retrievalPlan && inputData.disclosure?.technicalSolution.trim()));
     const ids = new Set(selection.selectedPatentIds);
     return {
       ...inputData,
-      ...((inputData.manualSearch || inputData.directReport) && selection.technicalSolution ? {
-        disclosure: { ...inputData.disclosure, technicalSolution: selection.technicalSolution,
-          sourceTextLength: selection.technicalSolution.length },
+      ...(selection.technicalSolution && selection.technicalSolution !== inputData.disclosure.technicalSolution.trim() ? {
+        disclosure: solutionDisclosure(selection.technicalSolution),
+        retrievalPlan: undefined, targetClaimsText: undefined, candidateScreening: undefined,
+        preliminaryClassification: undefined, previousClassifications: undefined,
       } : {}),
       selectedPatentIds: available.filter(item => ids.has(item.id)).map(item => item.id),
       additionalPatents,
@@ -607,14 +600,7 @@ const reviewClassificationsStep = createStep({
       });
     }
     if (resumeData.decision === "cancel") return cancelled(inputData, bail);
-    const supplied = asRecord(resumeData.data).classifications;
-    const classifications = supplied && !inputData.agentTargetClassifications?.evidenceOnly
-      ? z.array(classifiedReportPatentSchema).parse(supplied)
-      : inputData.classifications;
-    const targetCategoryEdits = targetCategoryEditsSchema.parse(asRecord(resumeData.data).targetCategoryEdits || []);
-    const agentTargetClassifications = applyTargetCategoryEdits(inputData.agentTargetClassifications, targetCategoryEdits);
-    const changed = JSON.stringify(agentTargetClassifications) !== JSON.stringify(inputData.agentTargetClassifications) || JSON.stringify((classifications || []).filter(item => item.classification.category !== "EXCLUDE")) !== JSON.stringify((inputData.classifications || []).filter(item => item.classification.category !== "EXCLUDE"));
-    return { ...inputData, returnTo: undefined, classifications, agentTargetClassifications, authorizationBasis: changed ? undefined : inputData.authorizationBasis };
+    return applyClassificationReview(inputData, resumeData.data);
   },
 });
 
@@ -636,7 +622,7 @@ const prepareEvaluationStep = createStep({
         protectionPoints: inputData.disclosure.protectionPoints,
         features,
         documents: getReportComparisonRows(inputData).map(({ patent, classification }) => ({
-          id: patent.id, category: classification.category, conclusion: classification.conclusion,
+          id: patent.id, category: classification.category, conclusion: classificationReason(classification),
           featureMappings: classification.featureMappings,
         })),
       }) : undefined;

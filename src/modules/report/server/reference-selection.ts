@@ -50,13 +50,15 @@ export function mergeReferenceClassifications(
 ) {
   const available = new Set(availableIds);
   const retained = new Map(previous.filter((item) =>
-    available.has(item.patent.id) && item.classification.category !== "EXCLUDE" &&
+    available.has(item.patent.id) && (item.classification.category !== "EXCLUDE" || item.classification.manualReview) &&
     (item.classification.metrics?.combinationDocumentIds || []).every((id) => available.has(id)),
   ).map((item) => [item.patent.id, item]));
   const updated = new Map(fresh.map((item) => [item.patent.id, item]));
   return availableIds.flatMap((id) => {
     const old = retained.get(id);
     const next = updated.get(id);
+    if (old?.classification.manualReview && old.classification.category !== "REVIEW_REQUIRED" &&
+      (!next || next.patent.pubDate === old.patent.pubDate)) return [old];
     // 新文献可能形成有效 Y 组合；未确认或排除判断不覆盖已有结果。
     const oldVerifiedForNewRules = old?.classification.ruleValidation?.version === CLASSIFICATION_RULE_VERSION && old.classification.ruleValidation.status === "PASS";
     // 任一旧待复核文献经重新核对得到有效排除结论后，不继续保留旧的待复核记录。

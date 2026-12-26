@@ -82,7 +82,7 @@ export function KeywordEditor({
 }) {
   return (
     <section
-      className="space-y-4 rounded-xl border bg-card p-4 sm:p-5"
+      className="space-y-3"
       aria-label="关键术语释义"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -113,12 +113,12 @@ export function KeywordEditor({
       <p className="text-sm text-muted-foreground" role="status">
         {extracting ? "正在从技术方案中提取术语，已有释义将保留。"
           : feedback || (keywords.length >= 30 ? "已达到 30 个术语的上限。"
-            : canExtract ? "可提取原文中的专业术语和需解释的英文缩写，释义由你填写。"
+            : canExtract ? "AI 提取的术语会附上参考释义，手动添加的术语请自行填写。"
             : "填写技术方案后可以提取术语，也可以手动添加。")}
       </p>
       {keywords.map((item, index) => (
         <div key={index} className="flex min-w-0 items-start gap-2">
-          <div className="grid min-w-0 flex-1 gap-2 sm:grid-cols-[1fr_3fr]">
+          <div className="grid min-w-0 flex-1 gap-1.5">
             <Input
               aria-label={`术语 ${index + 1}`}
               value={item.term}
@@ -138,8 +138,8 @@ export function KeywordEditor({
               value={item.definition}
               maxLength={3000}
               disabled={disabled}
-              placeholder="请 PE 工程师填写术语含义"
-              className="min-h-9 resize-y text-sm"
+              placeholder="填写术语含义"
+              className="min-h-14 resize-y text-sm"
               onChange={(event) =>
                 onChange(
                   keywords.map((entry, i) =>

@@ -51,7 +51,7 @@ test("20 个关键词完整生成、恢复、手动编辑和确认检索，逐�
   assert.equal(route.keywordQuery.groups.length, 20);
   assert.equal(isFeatureSearchReady(restored), true);
   const quoted = terms.map(word => '"' + word + '"');
-  assert.equal(manualSearch.formula, "((" + quoted.join(" AND ") + "))");
+  assert.equal(manualSearch.formula, "((" + quoted.join(" AND ") + ") OR (H01M))");
   const confirm = next => confirmKeywordSearch(restored, {strategy:{topic:"电池冷却"}, retrievalPlan:{routes:[next]}});
   assert.equal(confirm(route).manualSearch.formula, manualSearch.formula);
   const group = { keywords: terms, operator: "OR" };
@@ -70,13 +70,15 @@ test("20 个关键词完整生成、恢复、手动编辑和确认检索，逐�
 
 const prepare = () => prepareKeywordSearch(["柔性导电基底", "碳系导电薄膜"], new AbortController().signal,
   async () => [{code:"H01B5/14"}]);
-test("关键词直接进入共用检索式编辑器，IPC 默认保留为备选，修改后按确认的表达式检索", async () => {
+test("关键词直接进入共用检索式编辑器，有 IPC 默认启用三种检索式，修改后按确认的表达式检索", async () => {
   const {keywordPlan, manualSearch} = await prepare();
   assert.equal(isFeatureSearchReady(keywordPlan), true);
-  assert.equal(manualSearch.formula, '(("柔性导电基底" AND "碳系导电薄膜"))');
+  assert.equal(manualSearch.formula, '(("柔性导电基底" AND "碳系导电薄膜") OR (H01B5/14))');
+  assert.deepEqual(manualSearch.formulaLabels.features[0].formulaSet.modes, ["keywords", "keywords_ipc", "ipc"]);
   assert.deepEqual(manualSearch.keywords, []);
   const view = renderToStaticMarkup(createElement(ReportFeatureSearchEditor, {plan:keywordPlan, stage:"queries"}));
-  assert.match(view, /关键词分组.*关键词＋IPC 检索.*修改/s);
+  assert.match(view, /编辑检索条件.*柔性导电基底.*AND.*碳系导电薄膜/s);
+  assert.doesNotMatch(view, /IPC 检索范围|H01B5\/14/);
   assert.doesNotMatch(view, /待分层|提取失败/);
   const confirm = route => confirmKeywordSearch(keywordPlan, {strategy:{topic:"柔性电池"}, retrievalPlan:{routes:[route]}});
   const [route] = keywordPlan.routes;

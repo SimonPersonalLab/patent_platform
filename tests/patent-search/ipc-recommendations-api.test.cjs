@@ -18,12 +18,29 @@ test("IPC 联动只接受有限的关键词和可选技术特征，非法输入�
     "{", {}, { keywords: [] }, { keywords: ["  "] }, { keywords: [";;"] },
     { keywords: Array.from({ length: 21 }, (_, i) => "输入" + i) },
     { keywords: ["甲".repeat(101)] }, { keywords, featureText: "乙".repeat(2001) },
-    { keywords, model: "other" }, { keywords, conversationId: "history" },
+    { keywords, model: "other" }, { keywords, conversationId: "history" }, { keywords, candidatesOnly: "false" },
   ]) {
     assert.equal((await query(body)).status, 400);
   }
   assert.equal(lookup.mock.callCount(), 0);
   assert.equal((await query({ keywords: Array.from({ length: 20 }, (_, i) => "输入" + i) })).status, 200);
+});
+
+test("编辑特征仅请求候选时跳过试检索，独立检索仍保留试检索结果", async t => {
+  const corpus = require("../../src/modules/patent-search/server/search/recommendation-corpus.ts");
+  const trial = t.mock.method(corpus, "trialSearch", async () => [{ label: "试查", count: 1 }]);
+  t.mock.method(recommendations, "recommendIPC", async (_topic, _limit, { onEvidence }) => {
+    onEvidence([{ code: "G01S", score: 1 }]);
+    return [{ code: "G01S", description: "定位" }];
+  });
+  const quick = await (await query({ keywords, candidatesOnly: true })).json();
+  assert.equal(quick.items[0].code, "G01S");
+  assert.equal(quick.items[0].evidence, undefined);
+  assert.equal(quick.trials, undefined);
+  assert.equal(trial.mock.callCount(), 0);
+  const full = await (await query({ keywords })).json();
+  assert.equal(full.trials[0].count, 1);
+  assert.equal(trial.mock.callCount(), 1);
 });
 
 test("优先保留更改后的关键词并限定特征语境，规范化去重后最多展示五个候选", async t => {

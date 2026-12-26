@@ -67,12 +67,23 @@ export async function POST(request: Request) {
         // 修改检索式或增加筛选条件会新建检索任务，保留原方案供选篇、刷新和历史恢复使用。
         technicalSolution = z.string().trim().max(120000).optional().parse(body.technicalSolution) ?? "";
       }
+      // 比对阶段沿用同会话中提取的技术特征。语义查询文本可另行修改，不覆盖报告原方案。
+      const sourceId = z.string().uuid().optional().parse(body.sourceTaskId);
+      const source = sourceId && existing ? await getReportTask(resourceId, sourceId) : null;
+      const original = source && source.conversationId === existing?.id &&
+        source.state?.disclosure?.technicalSolution.trim() === technicalSolution ? source.state : undefined;
+      let initialRetrievalPlan;
+      if (original?.retrievalPlan?.mode === "feature-semantic" && body.featurePlan) {
+        const { confirmFeatureSearchPlan } = await import("@/modules/report/server/feature-search-plan");
+        initialRetrievalPlan = confirmFeatureSearchPlan(body.featurePlan, original.disclosure);
+      }
       const conversation = existing ?? await createConversation(resourceId, "report", titleFromMessage(search.manualSearch.topic));
       const task = await createReportTask(resourceId, conversation.id);
       // 直接检索可以先查阅原文。只有用户提交选篇时才需要待比对方案。
       const report = await startReportWorkflow({
-        task, resourceId, ...search,
-        disclosure: {
+        task, resourceId, ...search, initialRetrievalPlan,
+        disclosure: initialRetrievalPlan && original ? { ...original.disclosure,
+          keyTechnicalFeatures: initialRetrievalPlan.features.map(feature => feature.text) } : {
           inventionName: "", technicalField: "", technicalProblem: "", backgroundTechnology: "",
           technicalSolution, beneficialEffects: "", keyTechnicalFeatures: [],
           searchKeywords: [], ipcSuggestions: [], sourceTextLength: technicalSolution.length,

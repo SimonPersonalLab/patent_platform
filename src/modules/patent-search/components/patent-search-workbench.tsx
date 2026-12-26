@@ -6,7 +6,6 @@ import { useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
   ArrowUpRight,
-  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Loader2,
@@ -20,15 +19,23 @@ import { PatentQuickAnalysis } from "@/modules/patents/components/patent-quick-a
 import { PatentFilterDialog } from "@/modules/patent-search/components/patent-search-filters";
 import { IpcCodeBadge, IpcCodeEditor, useIpcMeanings } from "./ipc-code-editor";
 import { IpcRecommendations } from "./ipc-recommendations";
+import { FormulaFieldDialog } from "./keyword-field-dialog";
+import { simplifyPatentFormula } from "../domain/formula-simplifier";
+import { FormulaSimplificationPreview } from "./formula-simplification-preview";
 import { patentDisplayTextLength } from "@/modules/patents/domain/patent-display-text";
 import { formatPublicationNumber } from "@/modules/patents/domain/patent-number";
 import { normalizeKeywordGroups } from "@/modules/patent-search/domain/formula-builder";
 import {
   formatKeywordExpression,
   hasKeywordOperators,
+  keywordFieldFormula,
   parseKeywordExpression,
 } from "@/modules/patent-search/domain/keyword-expression";
+import { featureExploration, positiveText, sharedSearch } from "../domain/search-units";
+import { initialExploration } from "../contracts/exploration";
 import { takeIncomingFormula } from "../client/formula-handoff";
+import { PassageEvidence, ResultSourceFilter } from "@/modules/report/components/result-source-filter";
+import { explorationSources, filterResultSources, filteredFormula, strategyResultSources, type ResultFilter } from "@/modules/report/domain/result-sources";
 import { rememberPatentSearchLocation } from "@/modules/patent-search/client/navigation";
 import type { PatentSearchResponse } from "@/modules/patent-search/contracts/search";
 import type { PatentSearchSnapshot } from "@/modules/patent-search/client/result-history";
@@ -48,6 +55,7 @@ type Patent = {
   abstract?: string;
   ipcCodes?: string[];
   matchSources?: Array<"keyword" | "semantic">;
+  retrievalRouteIds?: string[];
 };
 
 const emptyStrategy: SearchStrategy = {
@@ -81,11 +89,13 @@ async function readPage(
   strategy: Partial<SearchStrategy>,
   cursor?: string,
   signal?: AbortSignal,
+  semanticOnly = false,
+  round?: { roundId: string; routes?: string[]; layer?: ResultFilter["layer"] },
 ): Promise<PatentSearchResponse> {
   const response = await fetch("/api/agent/patent-search/page", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ strategy, cursor }),
+    body: JSON.stringify({ strategy, cursor, semanticOnly: semanticOnly || undefined, ...round }),
     signal,
   });
   const data = await response.json();
@@ -107,6 +117,7 @@ export function PatentSearchWorkbench({
   loadError,
   onGenerate,
   onApply,
+  onExplore,
   onRetry,
 }: {
   conversationId: string | null;
@@ -121,6 +132,7 @@ export function PatentSearchWorkbench({
   restoring: boolean;
   loadError: boolean;
   onGenerate: (request: string) => Promise<void>;
+  onExplore?: (strategy: SearchStrategy) => void;
   onApply: (strategy: SearchStrategy) => Promise<void>;
   onRetry: () => void;
 }) {
@@ -131,12 +143,14 @@ export function PatentSearchWorkbench({
   const [keywordText, setKeywordText] = useState("");
   const [keywordsEdited, setKeywordsEdited] = useState(false);
   const [ipcText, setIpcText] = useState("");
+  const [preferIpc, setPreferIpc] = useState(false);
   const [error, setError] = useState("");
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [page, setPage] = useState(1);
   const [loadedPages, setLoadedPages] = useState<PatentSearchResponse[]>([]);
   const [paging, setPaging] = useState(false);
   const [pageError, setPageError] = useState("");
+  const [sourceView, setSourceView] = useState<{ snapshot: PatentSearchSnapshot; filter: ResultFilter } | null>(null);
   const grouping = activity === "grouping";
   const [conditionsCollapsed, setConditionsCollapsed] = useState(
     Boolean(snapshot && !approvalStrategy),
@@ -144,6 +158,20 @@ export function PatentSearchWorkbench({
   const generation = useRef(0);
   const resultHeading = useRef<HTMLHeadingElement>(null);
   const round = snapshot;
+  const sourceFilter = sourceView?.snapshot === round ? sourceView.filter : undefined;
+  const strategy = round?.result.strategy;
+  const exploration = round?.result.exploration;
+  const sources = exploration && strategy ? explorationSources(sharedSearch({ ...emptyStrategy, ...strategy }), ["ready", "empty"].includes(exploration.status))
+    : strategy ? strategyResultSources(strategy, Boolean(round?.result.retrieval?.vector.count ||
+    round?.result.items.some(item => item.matchSources?.includes("semantic")))) : [];
+  const narrowed = sourceFilter?.routeId || sourceFilter?.method || sourceFilter?.featureId;
+  const savedPage = exploration && conversationId ? { roundId: conversationId,
+    layer: sourceFilter?.layer,
+    routes: narrowed ? filterResultSources(sources, sourceFilter ?? {}).map(item => item.id) : undefined } : undefined;
+  const scope = !exploration && strategy?.formula ? filteredFormula(strategy.formula, sources, sourceFilter ?? {}) : undefined;
+  const semanticOnly = sourceFilter?.routeId === "manual:semantic" || sourceFilter?.method === "semantic";
+  const scopedStrategy = !exploration && strategy && scope !== strategy.formula
+    ? { ...strategy, formula: scope, formulaLabels: undefined } : strategy;
   const savedStrategy = approvalStrategy || round?.result.strategy;
   const formConversation = useRef(conversationId);
   useEffect(() => {
@@ -151,8 +179,15 @@ export function PatentSearchWorkbench({
     else if (snapshot) setConditionsCollapsed(true);
   }, [snapshot, approvalStrategy]);
   useEffect(() => {
-    const incoming = takeIncomingFormula();
-    if (incoming && !conversationId && !savedStrategy && !restoring) {
+    if (conversationId || savedStrategy || restoring) return;
+    let labels: SearchStrategy["formulaLabels"], solution = "";
+    const incoming = takeIncomingFormula(value => { labels = value; }, text => { solution = text; });
+    if (incoming && solution && onExplore) {
+      onExplore({ ...emptyStrategy, sortBy: "relevance", formula: incoming, formulaLabels: labels, exploration: featureExploration(labels, solution) });
+      return;
+    }
+    if (labels) setDraft(current => ({ ...current, formulaLabels: labels }));
+    if (incoming) {
       setFormulaText(incoming);
       setFormulaMode(true);
     }
@@ -169,7 +204,8 @@ export function PatentSearchWorkbench({
     setFormulaText(next.formula || "");
     setKeywordText(formatKeywordExpression(next));
     setKeywordsEdited(false);
-    setIpcText(next.ipcCodes.join("、"));
+    setIpcText(next.exploration?.ipc || next.ipcCodes.join("、"));
+    setPreferIpc(next.exploration?.ipcPolicy === "prefer");
     setError("");
   }, [savedStrategy, conversationId]);
   useEffect(() => {
@@ -179,26 +215,28 @@ export function PatentSearchWorkbench({
     setLoadedPages([]);
     setExpanded(new Set());
     setPageError("");
-    if (!snapshot?.result.strategy) {
+    if (!snapshot || !scopedStrategy) {
       setPaging(false);
       return;
     }
     setPaging(true);
     void (async () => {
       const pages: PatentSearchResponse[] = [];
-      let next = snapshot.result.paginatedAll
+      let next = snapshot.result.paginatedAll && (exploration ? !narrowed && !sourceFilter?.layer : !semanticOnly && scope === snapshot.result.strategy?.formula)
         ? (snapshot.result as PatentSearchResponse)
         : await readPage(
-            snapshot.result.strategy!,
+            scopedStrategy,
             undefined,
             controller.signal,
+            semanticOnly, savedPage,
           );
       pages.push(next);
-      while (pages.length < initialPage && next.nextCursor) {
+      while (pages.length < (sourceFilter ? 1 : initialPage) && next.nextCursor) {
         next = await readPage(
-          snapshot.result.strategy!,
+          scopedStrategy,
           next.nextCursor,
           controller.signal,
+          semanticOnly, savedPage,
         );
         pages.push(next);
       }
@@ -215,7 +253,7 @@ export function PatentSearchWorkbench({
         if (version === generation.current) setPaging(false);
       });
     return () => controller.abort();
-  }, [snapshot, results, initialPage]);
+  }, [snapshot, results, initialPage, sourceFilter]);
   useEffect(() => {
     setRequest("");
   }, [conversationId]);
@@ -237,6 +275,7 @@ export function PatentSearchWorkbench({
     : explicitKeywordLogic
       ? expressionKeywords
       : splitTerms(keywordText);
+  const simplified = formulaMode ? simplifyPatentFormula(formulaText.trim()) : undefined;
   const effectiveDraft = {
     ...draft,
     docNumber: draft.docNumber?.trim() || undefined,
@@ -248,7 +287,9 @@ export function PatentSearchWorkbench({
           ? undefined
           : draft.kind,
     keywordMatch: "all" as const,
-    formula: formulaMode ? formulaText.trim() : undefined,
+    formula: simplified,
+    exploration: undefined,
+    formulaLabels: formulaMode ? draft.formulaLabels : undefined,
     keywordGroups: formulaMode || explicitKeywordLogic
       ? undefined
       : normalizeKeywordGroups(selectedKeywords, draft.keywordGroups),
@@ -269,13 +310,22 @@ export function PatentSearchWorkbench({
     excludedKeywords: [],
     ipcCodes: formulaMode ? [] : splitTerms(ipcText),
   };
+  let fieldFormula = formulaText;
+  if (!formulaMode) {
+    try { fieldFormula = keywordFieldFormula(effectiveDraft); }
+    catch { fieldFormula = ""; }
+  }
   const applied = { ...emptyStrategy, ...round?.result.strategy };
+  const showIpc = !formulaMode || !!draft.exploration?.ipc;
+  const hasText = formulaMode ? !!(positiveText(simplified || "") || draft.formulaLabels?.connector) : !!selectedKeywords.length;
+  const canPrefer = hasText && !effectiveDraft.docNumber;
   const changed =
+    preferIpc !== (applied.exploration?.ipcPolicy === "prefer") ||
+    (showIpc && ipcText !== (applied.exploration?.ipc || applied.ipcCodes.join("、"))) ||
     formulaMode !== Boolean(applied.formula) ||
     (formulaMode
-      ? formulaText.trim() !== applied.formula
-      : keywordText !== formatKeywordExpression(applied) ||
-        ipcText !== applied.ipcCodes.join("、")) ||
+      ? simplified !== applied.formula
+      : keywordText !== formatKeywordExpression(applied)) ||
     (
       [
         "docNumber",
@@ -344,7 +394,20 @@ export function PatentSearchWorkbench({
         }
       }
       if (!formulaMode) setKeywordText(formatKeywordExpression(strategy));
-      setDraft(strategy);
+      // 保留关键词编辑器的原始输入。仅在需要传递显式执行选项时转换为统一检索请求。
+      setDraft({ ...strategy, exploration: formulaMode ? draft.exploration : undefined });
+      const prefer = showIpc && canPrefer && preferIpc && !!ipcText.trim();
+      if (!strategy.docNumber && (strategy.formula || strategy.keywords.length)
+          && (prefer || strategy.formulaLabels || (formulaMode && draft.exploration))) {
+        const labels = strategy.formulaLabels;
+        const options = initialExploration();
+        const codes = prefer || (formulaMode && showIpc) ? ipcText : "";
+        strategy = patentSearchStrategySchema.parse(sharedSearch({ ...strategy, ipcCodes: prefer ? [] : strategy.ipcCodes, exploration: {
+          ...options, mode: hasText ? "hybrid" : "formula",
+          retainFeatures: labels ? labels.formula !== strategy.formula : undefined,
+          ipc: codes, ipcPolicy: prefer ? "prefer" : "strict",
+        } }));
+      }
       await onApply(strategy);
     } catch (error) {
       setError(error instanceof Error ? error.message : "关键词分组失败");
@@ -358,21 +421,6 @@ export function PatentSearchWorkbench({
   const activePage = loadedPages[page - 1];
   const effectiveResult = activePage || round?.result;
   const retrieval = effectiveResult?.retrieval;
-  const vectorStatus = retrieval?.vector.status;
-  const vectorLabel =
-    vectorStatus === "ready"
-      ? `语义检索已执行 · 召回 ${retrieval!.vector.count} 篇候选`
-      : vectorStatus === "missing_index" ||
-          vectorStatus === "missing_field" ||
-          vectorStatus === "empty"
-        ? "向量索引暂无可用数据，使用关键词结果"
-        : vectorStatus === "disabled"
-          ? "语义检索未启用"
-          : vectorStatus === "skipped"
-            ? "本次未执行语义检索"
-            : vectorStatus
-              ? "语义检索暂不可用，使用关键词结果"
-              : null;
   const total = activePage?.total ?? round?.result.total ?? results.length;
   const pages = Math.max(1, Math.ceil(total / 10));
   const currentPage = page;
@@ -387,12 +435,12 @@ export function PatentSearchWorkbench({
       setPage(target);
       return;
     }
-    if (!activePage?.nextCursor || !round?.result.strategy) return;
+    if (!activePage?.nextCursor || !scopedStrategy) return;
     const version = generation.current;
     setPaging(true);
     setPageError("");
     try {
-      const next = await readPage(round.result.strategy, activePage.nextCursor);
+      const next = await readPage(scopedStrategy, activePage.nextCursor, undefined, semanticOnly, savedPage);
       if (version !== generation.current) return;
       setLoadedPages((current) => [...current.slice(0, target - 1), next]);
       setPage(target);
@@ -406,6 +454,15 @@ export function PatentSearchWorkbench({
     } finally {
       if (version === generation.current) setPaging(false);
     }
+  };
+  const sourceControls = {
+    sources, snapshot: exploration, value: sourceFilter ?? {}, disabled: disabled || paging,
+    onChange: (filter: ResultFilter) => {
+      if (!round) return;
+      setSourceView({ snapshot: round, filter });
+      resultHeading.current?.focus({ preventScroll: true });
+      resultHeading.current?.scrollIntoView({ block: "start" });
+    },
   };
   const resetFilters = () => {
     setDraft((current) => ({
@@ -535,24 +592,29 @@ export function PatentSearchWorkbench({
                 <AlertMessage loading className="mt-4">正在恢复筛选条件…</AlertMessage>
               ) : (
                 <>
-                  <div role="group" aria-label="检索方式" className="mt-4 inline-flex gap-1 rounded-lg bg-muted p-1">
-                    {([false, true] as const).map((useFormula) => (
-                      <Button
-                        key={String(useFormula)}
-                        type="button"
-                        size="sm"
-                        variant={formulaMode === useFormula ? "secondary" : "ghost"}
-                        className={formulaMode === useFormula ? "bg-background shadow-sm" : "text-muted-foreground"}
-                        aria-pressed={formulaMode === useFormula}
-                        disabled={disabled}
-                        onClick={() => {
-                          setFormulaMode(useFormula);
-                          setError("");
-                        }}
-                      >
-                        {useFormula ? "检索式" : "关键词与 IPC"}
-                      </Button>
-                    ))}
+                  <div className="mt-4 flex flex-wrap items-center gap-2">
+                    <div role="group" aria-label="检索方式" className="inline-flex gap-1 rounded-lg bg-muted p-1">
+                      {([false, true] as const).map((useFormula) => (
+                        <Button
+                          key={String(useFormula)}
+                          type="button"
+                          size="sm"
+                          variant={formulaMode === useFormula ? "secondary" : "ghost"}
+                          className={formulaMode === useFormula ? "bg-background shadow-sm" : "text-muted-foreground"}
+                          aria-pressed={formulaMode === useFormula}
+                          disabled={disabled}
+                          onClick={() => {
+                            setFormulaMode(useFormula);
+                            setError("");
+                          }}
+                        >
+                          {useFormula ? "检索式" : "关键词与 IPC"}
+                        </Button>
+                      ))}
+                    </div>
+                    <FormulaFieldDialog formula={fieldFormula} disabled={disabled}
+                      hint={formulaMode ? undefined : "修改后将转为检索式，保留已有分组和 IPC，独立关键词用 AND 连接。"}
+                      onChange={value => { setFormulaText(value); setFormulaMode(true); setError(""); }} />
                   </div>
                   {formulaMode ? (
                     <div className="mt-4 space-y-2">
@@ -572,6 +634,12 @@ export function PatentSearchWorkbench({
                           className={`${controlClass} resize-y font-mono`}
                         />
                       </label>
+                      {draft.formulaLabels?.connector && draft.formulaLabels.formula !== simplified && <p className="text-xs text-muted-foreground">
+                        检索式已修改，语义检索仍使用原技术特征，限定条件以当前检索式为准。
+                        <button type="button" disabled={disabled} className="ml-2 text-primary underline"
+                          onClick={() => setDraft(current => ({ ...current, formulaLabels: undefined }))}>解除特征关联</button>
+                      </p>}
+                      <FormulaSimplificationPreview original={formulaText} simplified={simplified} />
                       <p id="patent-search-formula-help" className="text-xs text-muted-foreground">
                         普通词默认查全文。用 TIAB=电池 限定标题和摘要，用 IPC=H01M 指定分类号。支持括号、AND、OR、NOT，最多 2000 字。
                       </p>
@@ -618,6 +686,19 @@ export function PatentSearchWorkbench({
                       </p>
                     </>
                   )}
+                  {formulaMode && showIpc && <div className="mt-3">
+                    <IpcCodeEditor value={ipcText} onChange={setIpcText} disabled={disabled} lookup={ipcLookup} />
+                  </div>}
+                  {showIpc && ipcText.trim() && <label className="mt-4 flex items-center gap-2 text-xs">IPC 匹配方式
+                      <select aria-label="IPC 匹配方式" disabled={disabled || !canPrefer} className="h-9 rounded-lg border bg-card px-2"
+                        value={canPrefer && preferIpc ? "prefer" : "strict"} onChange={event => {
+                          const prefer = event.target.value === "prefer";
+                          setPreferIpc(prefer);
+                          if (prefer) setDraft(current => ({ ...current, sortBy: "relevance" }));
+                        }}>
+                        <option value="strict">严格限定</option><option value="prefer">优先匹配</option>
+                      </select>
+                  </label>}
                   <div className="mt-4 flex justify-end border-t pt-3">
                     <PatentFilterDialog idPrefix={conditionsId} strategy={draft} disabled={disabled} basicOnly
                       onChange={filters => setDraft(current => ({ ...current, ...filters }))} />
@@ -689,7 +770,7 @@ export function PatentSearchWorkbench({
               <>
                 <div className="flex flex-wrap items-baseline justify-between gap-3">
                   <h2
-                    ref={resultHeading}
+                    ref={resultHeading} tabIndex={-1}
                     className="text-base font-semibold"
                     aria-live="polite"
                   >
@@ -721,17 +802,6 @@ export function PatentSearchWorkbench({
                           "已降级为标题/摘要检索，未检索权利要求和说明书。"}
                       </AlertMessage>
                     )}
-                    <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                      <span className="inline-flex items-center gap-1.5 text-primary">
-                        <CheckCircle2 className="size-3.5" aria-hidden="true" />
-                        {round.result.strategy?.docNumber
-                          ? "公开号精确查询已完成"
-                          : round.result.strategy?.formula
-                            ? "检索式已执行"
-                            : "关键词检索已执行"}
-                      </span>
-                      {vectorLabel && <span>{vectorLabel}</span>}
-                    </p>
                     {retrieval?.warnings?.map((warning) => (
                       <AlertMessage key={warning} tone="warning">{warning}</AlertMessage>
                     ))}
@@ -741,20 +811,21 @@ export function PatentSearchWorkbench({
                           {effectiveResult.totalIsExact === false
                             ? "候选范围匹配"
                             : "匹配总数"}
-                          ：{effectiveResult.total.toLocaleString()}{" "}
-                          篇；全部匹配结果可继续翻页浏览。
+                          ：{effectiveResult.total.toLocaleString()} 篇
                         </p>
                       )}
                     <p className="break-words">
                       {applied.formula ||
                         formatKeywordExpression(applied) ||
                         (applied.docNumber ? `公开号：${formatPublicationNumber({ docNumber: applied.docNumber })}` : "已保存的检索")}
+                      {applied.exploration?.ipc && <span> · IPC {applied.exploration.ipcPolicy === "prefer" ? "优先匹配" : "严格限定"} {applied.exploration.ipc}</span>}
                       {round.result.strategy?.ipcCodes?.length
                         ? ` · IPC：${round.result.strategy.ipcCodes.join("、")}`
                         : ""}
                     </p>
                   </div>
                 )}
+                {round && <ResultSourceFilter {...sourceControls} />}
                 {busy && (
                   <AlertMessage loading>
                     {activity === "searching"
@@ -827,23 +898,13 @@ export function PatentSearchWorkbench({
                             {patent.abstract || "暂无摘要"}
                           </PatentText>
                         </p>
+                        <PassageEvidence passage={patent.passage} />
                         <div className="mt-4 flex flex-col gap-3">
                           <div className="flex min-w-0 flex-wrap gap-1.5">
                             {patent.ipcCodes?.map((ipc) => (
                               <IpcCodeBadge key={ipc} code={ipc} lookup={ipcLookup} />
                             ))}
                           </div>
-                          {!!patent.matchSources?.length && (
-                            <p className="text-xs text-muted-foreground">
-                              {patent.matchSources
-                                .map((source) =>
-                                  source === "keyword"
-                                    ? "关键词命中"
-                                    : "语义匹配",
-                                )
-                                .join(" · ")}
-                            </p>
-                          )}
                           <div
                             data-patent-card-actions
                             className="flex w-full flex-wrap items-center justify-end gap-3"
@@ -928,10 +989,10 @@ export function PatentSearchWorkbench({
                       aria-hidden="true"
                     />
                     <h3 className="font-medium">
-                      {round ? "本轮没有符合条件的专利" : formulaMode ? "检索式待确认" : "从技术需求开始检索"}
+                      {round ? "当前范围没有符合条件的专利" : formulaMode ? "检索式待确认" : "从技术需求开始检索"}
                     </h3>
                     <p className="mx-auto mt-2 max-w-md text-sm leading-7 text-muted-foreground">
-                      {formulaMode
+                      {exploration?.layers?.expanded && !sourceFilter?.layer ? "可切换至扩展线索或全部结果。" : formulaMode
                         ? "核对检索式和筛选条件后，点击“应用检索式并检索”查看结果。"
                         : round
                           ? "可调整关键词、IPC 或筛选条件后重新应用。"

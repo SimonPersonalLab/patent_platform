@@ -1,2 +1,7 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+/tune-recommendations.cmd text eol=crlf
+/check-recommendations.cmd text eol=crlf
+/rebuild-ipc-vectors.cmd text eol=crlf
+/compare-associations.cmd text eol=crlf
+/tune-all.cmd text eol=crlf

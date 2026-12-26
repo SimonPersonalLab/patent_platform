@@ -23,6 +23,7 @@ export function selectUnclearAbbreviations(value: unknown, source: string) {
     const term = typeof item?.term === "string" ? item.term.trim() : "";
     if (item?.needsExplanation !== true || typeof item?.reason !== "string" || !item.reason.trim() || !isSourceAbbreviation(term, source) || seen.has(term)) return [];
     seen.add(term);
-    return [{ term, explanation: "" }];
+    const explanation = typeof item.explanation === "string" ? item.explanation.trim() : "";
+    return [{ term, explanation }];
   }).slice(0, 10);
 }

@@ -21,18 +21,24 @@ export function isSourceTechnicalTerm(term: string, source: string): boolean {
   return false;
 }
 
-/** 显式提取也沿用原有的英文缩写筛选规则。释义仅由工程师填写。 */
+/** 仅保留原文术语的参考释义，缩写的疑点说明不作为释义。 */
 export function selectTechnicalTerms(value: unknown, source: string) {
   const items = value && typeof value === "object" ? (value as { keywords?: unknown }).keywords : undefined;
   if (!Array.isArray(items) || items.length > 30) throw new Error("术语筛选结果格式无效");
-  const abbreviations = new Set(selectUnclearAbbreviations(value, source).map(item => item.term));
-  const terms = new Map<string, string>();
+  const abbreviations = new Map(selectUnclearAbbreviations(value, source).map(item => [item.term, item.explanation]));
+  const terms = new Map<string, { term: string; explanation: string }>();
   for (const item of items) {
     const term = typeof item?.term === "string" ? item.term.trim() : "";
     if (!abbreviations.has(term) && !isSourceTechnicalTerm(term, source)) continue;
     const key = term.toUpperCase();
-    if (!terms.has(key)) terms.set(key, term);
-    if (terms.size === 10) break;
+    const explanation = abbreviations.get(term) ??
+      (typeof item.explanation === "string" ? item.explanation.trim() : "");
+    const previous = terms.get(key);
+    if (previous) {
+      if (!previous.explanation) previous.explanation = explanation;
+    } else if (terms.size < 10) {
+      terms.set(key, { term, explanation });
+    }
   }
-  return [...terms.values()].map(term => ({ term, explanation: "" }));
+  return [...terms.values()];
 }

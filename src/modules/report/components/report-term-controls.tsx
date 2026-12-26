@@ -1,12 +1,14 @@
 "use client";
 
 import { useId, useState } from "react";
+import { Pencil } from "lucide-react";
 import { cn } from "@/shared/utils";
 import { Button } from "@/shared/ui/button";
 import { Input } from "@/shared/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/popover";
 
-export function AddTermPopover({ kind, displayId, disabled, onAdd, hint }: {
+export function AddTermPopover({ kind, displayId, disabled, onAdd, hint, editValue }: {
+  editValue?: string;
   kind: "keyword" | "ipc";
   displayId: string;
   disabled: boolean;
@@ -18,10 +20,10 @@ export function AddTermPopover({ kind, displayId, disabled, onAdd, hint }: {
   const [error, setError] = useState("");
   const id = useId();
   const ipc = kind === "ipc";
-  const label = ipc ? "添加 IPC" : "添加关键词";
+  const label = editValue ? (ipc ? "修改 IPC" : "修改关键词") : ipc ? "添加 IPC" : "添加关键词";
   const changeOpen = (next: boolean) => {
     setOpen(next);
-    setValue("");
+    setValue(open && editValue || "");
     setError("");
   };
   const confirm = () => {
@@ -36,8 +38,10 @@ export function AddTermPopover({ kind, displayId, disabled, onAdd, hint }: {
   return (
     <Popover open={open && !disabled} onOpenChange={changeOpen}>
       <PopoverTrigger asChild>
-        <Button type="button" size="sm" variant="ghost" className="text-primary" disabled={disabled}>
-          {label}
+        <Button type="button" size={editValue ? "icon" : "sm"} variant="ghost" disabled={disabled}
+          aria-label={editValue ? label + " " + editValue : undefined}
+          className={editValue ? "size-7 shrink-0 text-muted-foreground hover:text-primary" : "text-primary"}>
+          {editValue ? <Pencil className="size-3.5" aria-hidden /> : label}
         </Button>
       </PopoverTrigger>
       <PopoverContent align="end" sideOffset={6} collisionPadding={12} aria-labelledby={id}
@@ -58,7 +62,7 @@ export function AddTermPopover({ kind, displayId, disabled, onAdd, hint }: {
           : hint && <p id={`${id}-note`} className="text-xs leading-5 text-muted-foreground">{hint}</p>}
         <div className="flex justify-end gap-2">
           <Button type="button" size="sm" variant="outline" onClick={() => changeOpen(false)}>取消</Button>
-          <Button type="button" size="sm" disabled={disabled || !value.trim()} onClick={confirm}>确认添加</Button>
+          <Button type="button" size="sm" disabled={disabled || !value.trim()} onClick={confirm}>{editValue ? "确认修改" : "确认添加"}</Button>
         </div>
       </PopoverContent>
     </Popover>

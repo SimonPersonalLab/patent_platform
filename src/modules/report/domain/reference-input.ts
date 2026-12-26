@@ -1,7 +1,6 @@
 import { patentNumberForAnalysis } from "@/modules/patents/domain/patent-number";
-import { MAX_SELECTED_PATENTS } from "./search-conditions";
 
-export type Publication = { title: string; docNumber: string; kind?: string; pubDate?: string };
+export type Publication = { fromSearch?: boolean; title: string; docNumber: string; kind?: string; pubDate?: string };
 export const MAX_REFERENCE_FILES = 10;
 export const MAX_REFERENCE_FILE_SIZE = 10 * 1024 * 1024;
 
@@ -9,9 +8,8 @@ export function splitPublicationNumbers(value: string) {
   return value.normalize("NFKC").toUpperCase().trim().split(/[\s,，、;；]+/u).filter(Boolean);
 }
 
-export function publicationIssue(numbers: string[], existing: Publication[] = [], count = 0) {
+export function publicationIssue(numbers: string[], existing: Publication[] = []) {
   if (!numbers.length) return "请输入公开号，例如 CN210576040U";
-  if (numbers.length + count > MAX_SELECTED_PATENTS) return `已选专利和公开号合计最多 ${MAX_SELECTED_PATENTS} 篇`;
   const seen = new Set(existing.map(item => patentNumberForAnalysis(item.docNumber || "", item.kind)));
   for (const value of numbers) {
     if (!/^CN\d{7,9}(?:[A-Z]\d?)?$/.test(value))

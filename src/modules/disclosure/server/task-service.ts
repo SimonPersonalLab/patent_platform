@@ -1,3 +1,4 @@
+import { invalidateChangedFigures } from "./services/image-detection/context";
 import { randomUUID } from "node:crypto";
 import { ensureMastraStore, mastraStore } from "../../../infrastructure/database/mastra-store";
 import {
@@ -154,12 +155,31 @@ export async function renewDisclosureLease(
   );
 }
 
+/** 仅写本次操作的单张图片，两个并发完成的结果不会覆盖彼此或修改章节。 */
+export async function saveFigureProgress(
+  resourceId: string, id: string, command: DisclosureCommand, index: number,
+  image: DisclosureState["images"][number], phase: string,
+) {
+  await mastraStore.db.none(
+    `UPDATE mastra_agent.disclosure_tasks
+       SET pending=jsonb_set(pending,'{imageProgress}',COALESCE(pending->'imageProgress','{}'::jsonb)
+                 || jsonb_build_object($6::text,$7::text)),
+           state=CASE WHEN $8::jsonb IS NULL THEN state
+                      ELSE jsonb_set(state,ARRAY['images',$5::text],$8::jsonb,false) END
+     WHERE id=$1 AND resource_id=$2 AND version=$3 AND operation_id=$4 AND status='running'
+       AND state->'images'->($5::int)->>'id'=$6::text`,
+    [id, resourceId, command.baseVersion, command.operationId, index, image.id, phase,
+      phase === "done" || phase === "failed" ? JSON.stringify(image) : null],
+  );
+}
+
 export async function commitDisclosure(
   resourceId: string,
   id: string,
   command: DisclosureCommand,
   state: DisclosureState,
 ) {
+  invalidateChangedFigures(state);
   // 更新与版本快照在同一 SQL 语句内提交；旧执行无法覆盖新版本。
   const row = await mastraStore.db.oneOrNone<Record<string, unknown>>(
     `WITH updated AS (

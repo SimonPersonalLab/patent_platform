@@ -1,3 +1,4 @@
+import type { TableEvidence } from "../../../domain/table-evidence";
 import { buildDisclosureSectionSuggestion } from "../section-optimization/service";
 
 type ProtectionInput = {
@@ -6,6 +7,7 @@ type ProtectionInput = {
   beneficialEffects?: string;
   userDraft: string;
   instruction?: string;
+  tables?: TableEvidence[];
 };
 
 export async function generateProtectionPoints(
@@ -17,6 +19,7 @@ export async function generateProtectionPoints(
     technicalSolution: params.technicalSolution,
     context: JSON.stringify({ technicalBackground: params.technicalBackground, beneficialEffects: params.beneficialEffects || "" }),
     instruction: params.instruction,
+    tables: params.tables,
   });
 }
 

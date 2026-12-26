@@ -6,7 +6,7 @@ import { getReportFeatureRetrievalMode } from "./feature-retrieval-mode";
 import { OpenSearchError, OpenSearchUnavailableError } from "@/modules/patent-search/server/search/client";
 import { recordProcessError } from "@/infrastructure/observability/process-trace";
 import { preclassifyRetrievalCandidates, rankReportCandidatesByRetrieval } from "../domain/retrieval-preclassification";
-import { reportIpcCodes } from "../domain/report-keyword-formula";
+import { hasScopedKeywords, reportFeatureFormula, reportIpcCodes } from "../domain/report-keyword-formula";
 
 function retrievalFailure(error: unknown, channel: string) {
   recordProcessError(`report.${channel}_retrieval`, error);
@@ -43,14 +43,19 @@ export async function retrieveReportFeatures(state: ReportWorkflowContext, depen
   const mode = dependencies.mode || getReportFeatureRetrievalMode();
   const routes = state.retrievalPlan!.routes;
   const results = await mapLimited(routes, async original => {
-    const route = { ...original, id: `${original.id}:keyword`, label: `${original.featureId} ${original.searchMode === "ipc" ? "IPC 分类检索" : "全文关键词检索"}` };
+    const method = original.searchMode === "ipc" ? "IPC 分类检索" : hasScopedKeywords(original) ? "指定字段关键词检索" : "全文关键词检索";
+    const route = { ...original, id: `${original.id}:keyword`, label: `${original.featureId} ${method}` };
     try { return { route, ...await (dependencies.keyword || retrieveKeywordFeature)(original, 20) }; }
     catch (error) { assertOperationActive(); return { route, items: [], status: "error", reason: `${route.featureId} 关键词检索失败：${retrievalFailure(error, "keyword")}` }; }
   });
   // 首轮全文AND检索完成后才进行向量补充；两轮各最多并发两项。
   const semanticResults = mode === "hybrid" ? await mapLimited(routes.filter(route => route.searchMode !== "ipc"), async original => {
     const route = { ...original, id: `${original.id}:semantic`, label: `${original.featureId} 向量补充召回` };
-    try { return { route, ...await (dependencies.semantic || retrieveSemanticFeature)(route.semanticQuery!, reportIpcCodes(route), 20) }; }
+    try {
+      const requiredFormula = hasScopedKeywords(route) ? reportFeatureFormula(route) : undefined;
+      const codes = requiredFormula && route.formulaMode === "manual" ? [] : reportIpcCodes(route);
+      return { route, ...await (dependencies.semantic || retrieveSemanticFeature)(route.semanticQuery!, codes, 20, { requiredFormula }) };
+    }
     catch (error) { assertOperationActive(); return { route, items: [], status: "error", reason: `${route.featureId} 向量补充失败：${retrievalFailure(error, "semantic")}首轮检索结果已保留。` }; }
   }) : [];
   const allResults = [...results, ...semanticResults];

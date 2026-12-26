@@ -1,7 +1,8 @@
+import { explorationSnapshotSchema, passageSchema } from "../patent-search/contracts/exploration";
 import { z } from "zod";
-import { MAX_SELECTED_PATENTS } from "./domain/search-conditions";
 import { parsedDisclosureSchema } from "@/modules/disclosure/contracts/parsed";
-import { documentClassificationResultSchema } from "@/modules/report/contracts/classification";
+import { reviewedClassificationSchema } from "@/modules/report/contracts/classification";
+import { manualScopeSchema } from "./domain/manual-target-categories";
 import { classificationDecisionV2Schema, classificationEvidenceSchema } from "@/modules/report/contracts/classification-v2";
 import {
   candidateScreeningSchema,
@@ -16,6 +17,7 @@ import { patentSearchStrategySchema, searchStrategyFieldsSchema } from "../paten
 import { preliminaryClassificationSchema } from "./contracts/preliminary-classification";
 
 export const reportPatentSchema = z.object({
+  passage: passageSchema.optional(),
   id: z.string(),
   docNumber: z.string(),
   country: z.string().optional(),
@@ -25,6 +27,9 @@ export const reportPatentSchema = z.object({
   pubDate: z.string(),
   applicant: z.string(),
   ipcCodes: z.array(z.string()),
+  semanticRank: z.number().int().positive().optional(),
+  matchedSnippets: z.record(z.string(), z.array(z.string())).optional(),
+  appDate: z.string().optional(),
   retrievalRouteIds: z.array(z.string()).optional(),
   retrievalMatchedFeatureIds: z.array(z.string()).optional(),
   retrievalMatchedFeatureCount: z.number().int().nonnegative().optional(),
@@ -43,11 +48,12 @@ export const reportPatentSearchResultSchema = z.object({
   limit: z.number().int().positive(),
   offset: z.number().int().nonnegative(),
   items: z.array(reportPatentSchema),
+  exploration: explorationSnapshotSchema.optional(),
 });
 
 export const classifiedReportPatentSchema = z.object({
   patent: reportPatentSchema,
-  classification: documentClassificationResultSchema,
+  classification: reviewedClassificationSchema,
 });
 
 export const proposalEvaluationResultSchema = z.object({
@@ -79,7 +85,7 @@ export const reportWorkflowContextSchema = z.object({
   // 关键词入口保留检索式编辑状态，独立于交底书提取的特征计划。
   keywordPlan: retrievalPlanSchema.optional(),
   directReport: z.boolean().optional(),
-  additionalPatents: z.array(reportPatentSchema).max(MAX_SELECTED_PATENTS).optional(),
+  additionalPatents: z.array(reportPatentSchema).optional(),
   ipcDescriptions: z.record(z.string()).optional(),
   generatedFormula: z.string().optional(),
   retrievalPlan: retrievalPlanSchema.optional(),
@@ -90,7 +96,7 @@ export const reportWorkflowContextSchema = z.object({
   searchResult: reportPatentSearchResultSchema.optional(),
   candidateScreening: z.array(candidateScreeningSchema).max(50).optional(),
   preliminaryClassification: preliminaryClassificationSchema.optional(),
-  selectedPatentIds: z.array(z.string()).max(MAX_SELECTED_PATENTS).optional(),
+  selectedPatentIds: z.array(z.string()).optional(),
   uploadedReferences: z
     .array(
       z.object({
@@ -116,7 +122,8 @@ export const reportWorkflowContextSchema = z.object({
     evidenceOnly: z.literal(true).optional(),
     pendingParts: z.array(z.object({ id: z.string(), featureIds: z.array(z.string()), reason: z.string() })),
     outputs: z.array(z.object({ targetId: z.string(), label: z.string(), partial: z.boolean(),
-      results: z.array(z.object({ documentId: z.string(), classification: documentClassificationResultSchema })) })),
+      manualScope: manualScopeSchema.extend({ confirmedAt: z.string().datetime().optional() }).optional(),
+      results: z.array(z.object({ documentId: z.string(), classification: reviewedClassificationSchema })) })),
   }).optional(),
   classificationV2: z.object({
     reusedFeatureCount: z.number().int().nonnegative().optional(),
