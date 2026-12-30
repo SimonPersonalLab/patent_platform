@@ -6,14 +6,27 @@ const { registerHooks, createRequire, isBuiltin } = require("node:module");
 /** 恢复 pnpm 包的规范路径，不依赖盘符、符号链接权限或原开发目录。 */
 function installPortableResolution(root, entries, optionalPackages = {}) {
   if (typeof registerHooks !== "function") throw new Error("请使用迁移包内置的 Node 运行时启动。");
-  // Node 解析包时会展开符号链接，映射目录也应采用同一真实路径。
   const requestedRoot = path.resolve(root);
-  const appRoot = fs.realpathSync(requestedRoot);
-  const comparison = value => process.platform === "win32" ? value.toLowerCase() : value;
-  // createRequire 的 parentURL 可能仍保留调用方传入的原路径。
+  const linkedRoot = fs.realpathSync(requestedRoot);
+  // Windows 的 junction 可能保留 8.3 短目录名，而原生 realpath 返回长目录名。
+  // 只在安装时解析应用根目录，createRequire 的 server.js 本身可以不存在。
+  const windows = process.platform === "win32";
+  const appRoot = windows ? fs.realpathSync.native(requestedRoot) : linkedRoot;
+  const comparison = value => windows ? value.toLowerCase() : value;
+  const roots = new Set([requestedRoot, linkedRoot]);
+  // 链接目标的上级目录也可能有别名，例如 macOS 的 /var 和 /private/var。
+  if (fs.lstatSync(requestedRoot).isSymbolicLink()) {
+    const target = fs.readlinkSync(requestedRoot);
+    if (path.isAbsolute(target)) roots.add(target);
+  }
+  const rootAliases = [...roots].filter(root => comparison(root) !== comparison(appRoot));
   function physicalPath(filename) {
-    return requestedRoot !== appRoot && comparison(filename).startsWith(comparison(requestedRoot + path.sep))
-      ? appRoot + filename.slice(requestedRoot.length) : filename;
+    if (!rootAliases.length) return filename;
+    const key = comparison(filename);
+    for (const root of rootAliases) {
+      if (key.startsWith(comparison(root + path.sep))) return appRoot + filename.slice(root.length);
+    }
+    return filename;
   }
   function contained(relative) {
     if (typeof relative !== "string" || path.isAbsolute(relative)) throw new Error("迁移依赖映射必须为相对路径。");

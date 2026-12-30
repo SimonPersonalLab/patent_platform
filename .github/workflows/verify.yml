@@ -50,7 +50,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $dir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'patent-qa')
-          & ./tools/portable-runtime/package-windows.ps1 -Mode RuntimeUpdate -OutputDirectory $dir.FullName
+          # 打包脚本会改写 TEMP 和 TMP，使用子进程以免影响随后的解压、数据库及应用启动。
+          pwsh -NoProfile -File ./tools/portable-runtime/package-windows.ps1 -Mode RuntimeUpdate -OutputDirectory $dir.FullName
           $archive = Get-ChildItem $dir -Recurse -Filter '*.tar' | Select-Object -First 1
           $expected = (Get-Content ($archive.FullName + '.sha256.txt') -Raw).Split(' ')[0]
           if ((Get-FileHash $archive.FullName).Hash -ne $expected) { throw 'Package checksum mismatch' }
