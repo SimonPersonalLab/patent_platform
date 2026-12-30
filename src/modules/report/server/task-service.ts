@@ -204,6 +204,25 @@ export async function getReportTask(resourceId: string, id: string) {
   return row ? toRecord(row) : null;
 }
 
+export async function searchRounds(resourceId: string, conversationId: string) {
+  await ensureTables();
+  return mastraStore.db.any(
+    `SELECT id, created_at AS "createdAt", state->'searchResult'->'total' AS total,
+       state->'manualSearch'->'exploration'->>'mode' AS mode,
+       state->'searchResult' ? 'exploration' AS comparable,
+       state->'manualSearch'->'exploration'->>'ipcPolicy' AS "ipcPolicy",
+       state->'manualSearch'->'exploration'->>'ipc' AS ipc,
+       state->'manualSearch'->'exploration'->'topK' AS "topK",
+       state->'searchResult'->'exploration'->'counts' ? 'solution' AS solution,
+       (state->'manualSearch') - ARRAY['exploration','formula','formulaLabels','topic','explanation'] AS filters,
+       left(coalesce(nullif(state->'manualSearch'->>'formula',''),state->'manualSearch'->>'docNumber',
+         nullif(state->'manualSearch'->'exploration'->>'semanticText',''), state->'manualSearch'->>'topic'), 130) AS summary
+     FROM mastra_agent.report_tasks WHERE resource_id = $1 AND conversation_id = $2
+       AND expires_at >= NOW() AND NOT report_only AND state ? 'searchResult'
+       AND state ? 'manualSearch' AND NOT COALESCE((state->>'directReport')::boolean,false)
+     ORDER BY created_at DESC LIMIT 100`, [resourceId, conversationId]);
+}
+
 export async function getReportTaskByConversation(
   resourceId: string,
   conversationId: string,
@@ -436,12 +455,13 @@ export async function loadReportWorkspace(resourceId: string, current: ReportTas
     ), chosen AS (
       (SELECT id, 'formula' AS role FROM ready WHERE formula AND NOT report_only ORDER BY created_at DESC LIMIT 1)
       UNION ALL (SELECT id, 'search' FROM ready WHERE searched AND NOT report_only ORDER BY created_at DESC LIMIT 1)
+      UNION ALL (SELECT id, 'restoredSearch' FROM ready WHERE id::text = $4 AND searched)
       UNION ALL (SELECT id, 'report' FROM ready WHERE analyzed ORDER BY created_at DESC LIMIT 1)
       UNION ALL (SELECT id, 'materials' FROM ready WHERE id::text = $3)
     )
     SELECT t.*, r.roles FROM (SELECT id, array_agg(role) AS roles FROM chosen GROUP BY id) r
       JOIN mastra_agent.report_tasks t ON t.id = r.id`,
-    [current.conversationId, resourceId, saved?.draft.report.sourceId ?? null],
+    [current.conversationId, resourceId, saved?.draft.report.sourceId ?? null, saved?.draft.search.id ?? null],
   );
   const roles: Record<string, string> = {};
   const tasks: ReportTaskRecord[] = [];

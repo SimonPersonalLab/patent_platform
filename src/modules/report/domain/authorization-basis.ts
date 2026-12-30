@@ -48,7 +48,7 @@ export function buildScopedAuthorizationBasis(
   state?: Pick<ReportWorkflowContext, "agentTargetClassifications" | "classifications"> | null,
 ): AuthorizationBasis | undefined {
   const scoped = state?.agentTargetClassifications;
-  if (!scoped) return;
+  if (!scoped || (!scoped.evidenceOnly && !scoped.pendingParts.length && !scoped.outputs.some(output => output.results.length))) return;
 
   const known = new Set(state.classifications?.map(item => item.patent.id));
   const points = scoped.outputs.flatMap(output => {

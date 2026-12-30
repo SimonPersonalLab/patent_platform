@@ -1,36 +1,34 @@
 import type { RetrievalPlan } from "@/modules/patent-search/contracts/retrieval";
 import { validateWorkbenchFormula } from "@/modules/patent-search/domain/formula";
 import { normalizeKeywordGroups } from "@/modules/patent-search/domain/formula-builder";
-import { buildReportKeywordFormula, reportIpcCodes, reportKeywordGroups, reportSearchMode } from "./report-keyword-formula";
+import { activeKeywords, reportFeatureFormula, buildReportKeywordFormula, reportIpcCodes, reportKeywordGroups, reportSearchMode } from "./report-keyword-formula";
 
 type Option = { id: string; label: string; formula: string };
 
 /** 一句方案可能只提取出一个特征。允许按独立概念交叉，保留同义组和整式的 IPC 范围。 */
 export function singleRouteCombinations(route: RetrievalPlan["routes"][number]) {
   if (route.formulaMode === "manual" || reportSearchMode(route) === "ipc") return;
-  const groups = normalizeKeywordGroups(route.keywords, reportKeywordGroups(route));
+  const groups = normalizeKeywordGroups(activeKeywords(route), reportKeywordGroups(route));
   if (groups.length < 3) return;
   const options = groups.map((group, index) => ({
     id: String(index),
     label: "词组 " + (index + 1),
-    formula: buildReportKeywordFormula(group.keywords, [], [group]),
+    formula: buildReportKeywordFormula(group.keywords, [], [group], route.keywordScopes),
   }));
+  function selection(ids: string[], connector: "AND" | "OR") {
+    const keywordGroups = groups.filter((_, index) => ids.includes(String(index)));
+    const keywords = keywordGroups.flatMap(group => group.keywords);
+    return { ...route, keywords, groupConnector: connector,
+      keywordGroups: connector === "OR" ? [{ keywords, operator: "OR" as const }] : keywordGroups };
+  }
   function combine(ids: string[], connector: "AND" | "OR") {
+    if (route.searchModes) return "(" + reportFeatureFormula(selection(ids, connector)) + ")";
     const included = groups.filter((_, index) => ids.includes(String(index)));
     const keywords = included.flatMap(group => group.keywords);
     const active = connector === "OR" ? [{ keywords, operator: "OR" as const }] : included;
-    return "(" + buildReportKeywordFormula(keywords, reportIpcCodes(route), active) + ")";
+    return "(" + buildReportKeywordFormula(keywords, reportIpcCodes(route), active, route.keywordScopes) + ")";
   }
-  const suggestions = [2, 3].flatMap(size => {
-    if (size >= groups.length) return [];
-    return options.slice(0, Math.min(size === 2 ? 3 : 2, groups.length - size + 1)).flatMap((_, index) => {
-      const ids = options.slice(index, index + size).map(option => option.id);
-      try { validateWorkbenchFormula(combine(ids, "AND")); } catch { return []; }
-      const names = groups.slice(index, index + size).map(group => group.keywords[0]);
-      return [{ ids, label: names.join(" AND "), reason: "按关键词顺序组合，保留组内同义词" }];
-    });
-  });
-  return { options, combine, suggestions };
+  return { options, combine, selection };
 }
 
 /** 只生成可选的交叉检索，不改变逐特征召回、技术特征归属或报告评价对象。 */

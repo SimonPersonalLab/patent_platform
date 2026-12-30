@@ -10,7 +10,7 @@
 文本索引的完整说明见第九部分；文本补齐不调用 Embedding，也不要求先填写模型配置。
 
 一、用途和范围
-读取测试电脑 PostgreSQL patent_etl 库的 cnipa.patent 表，将“标题：…\n摘要：…”合成一段文字，调用公司内网 OpenAI 兼容 Embedding 接口，为每篇专利生成一个标题摘要联合向量。
+读取测试电脑 PostgreSQL patent_etl 库的 cnipa.patent 表，将“标题：…\n摘要：…”合成一段文字，调用配置的向量接口，为每篇专利生成一个标题摘要联合向量。
 向量写入独立的 OpenSearch 语义索引 title_abstract_vector 字段。权利要求、说明书不向量化。01—06 向量入口不修改原文本索引；新增的07—12入口按现有规则补齐文本索引。本工具不修改 PostgreSQL 专利数据，不把专利批量上传到 WeKnora。
 WeKnora 中填写的模型配置不会自动传递到本工具。请在本工具 config.json 中填写相同的模型接口信息。
 工具已包含 PostgreSQL 驱动及其依赖，复用原迁移包的 Node；测试电脑无需联网安装 npm、Python、Go、Docker，也不需要管理员权限。仅需能访问公司内网模型。
@@ -31,7 +31,7 @@ PatentPlatform\
 1. 确认 PostgreSQL 已接受连接、专利数据库已还原，OpenSearch 已启动。
 2. 构建期间停止专利导入、ETL 和元数据修改。工具不是持续同步/CDC；它通过起始总数、最大 UUID 和最大更新时间检查常见变化，不能检测所有可能的并发修改。需要稳定的数据源。
 3. 确认 OpenSearch 有足够可用空间。本工具不删除旧索引，不会通过删除原库腾空间；先用100篇观察实际大小和模型速度，再估算全量资源。向量容量取决于篇数、维度、HNSW 和元数据，不能只按原始浮点数大小估算磁盘。
-4. 嵌入模型需提供 /embeddings 接口；聊天接口 /chat/completions 不能替代它。公司服务需要对测试电脑开放对应端口。
+4. 一般模型需提供 /embeddings 接口。腾讯 TokenHub 的 kinfra-vl-embedding-8b 使用 /embeddings/multimodal。请先确认允许将标题和摘要发送给所配置的服务。
 
 四、编辑 config.json
 打开工具目录的 config.json（如没有，复制 config.example.json 为 config.json）。保持 JSON 的英文双引号、逗号和大括号；字符串内的反斜杠需写成双反斜杠。不要将密码或完整配置截图发给别人。
@@ -56,6 +56,8 @@ model 填接口实际识别的模型 ID，例如 bge-m3，不能填写聊天模�
 version 填稳定的版本标签，例如 bge-m3-company-v1；全量和后续查询必须使用同一个模型版本。
 apiKey 填公司要求的密钥。接口不需要认证时可留空；启用后为主平台生成的查询配置会使用 EMPTY 占位（现有主平台要求此字段非空）。若公司接口不接受该占位，请向接口提供者申请有效凭据。
 dimension 为 0 表示自动检测实际向量维度；若明确填写正整数，则必须与实际输出一致。工具不强制改变接口输出维度。
+
+腾讯 TokenHub 的 kinfra-vl-embedding-8b 使用 https://tokenhub.tencentmaas.com/v1 和 4096 维。工具会逐篇发送文本，同批最多并发 8 个请求。请按账号限额调整 batchSize。迁移时使用新任务目录、新物理索引和新版本标签，保留原语义索引以便回退。
 
 batchSize 默认8，每批顺序处理，降低接口和测试电脑压力。若接口只支持单条输入，改成1；服务必须返回 OpenAI 标准 data[index].embedding 数组。
 timeoutSeconds 默认120，单次模型/OpenSearch HTTP 请求超时；retries 默认3，对网络超时、429及部分5xx按退避重试。
@@ -105,7 +107,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "实际路径\patent-vec
 
 七、常见问题
 - PostgreSQL no response：先恢复数据库服务，不能重新初始化已有数据目录。
-- Embedding HTTP 404：检查 baseUrl 路径，通常需 /v1，但以公司接口为准；工具只追加 /embeddings。
+- Embedding HTTP 404：检查 baseUrl 路径，通常填至 /v1，由工具追加对应的接口路径。
 - Embedding 数量/index 错误：检查是否为标准 OpenAI 兼容接口；尝试 batchSize=1。
 - bulk 部分失败：本批进度不推进。磁盘满、mapping错误等需要修复后重跑，不能忽略失败项。
 - 模型、维度、数据库或索引配置变更：工具拒绝混写。换新模型时复制工具为一个新任务目录（不复制 progress.json 及其锁），使用全新的 buildIndex 和版本标签；保留原 alias 作为发布入口。

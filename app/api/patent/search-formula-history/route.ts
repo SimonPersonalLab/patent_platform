@@ -4,7 +4,8 @@ import { searchFormulaTemplateSchema } from "@/modules/patent-search/contracts/s
 import { retrievalPlanSchema } from "@/modules/patent-search/contracts/retrieval";
 import { featureHistoryFields } from "@/modules/patent-search/domain/feature-history";
 import { readReportFormula } from "@/modules/report/domain/report-keyword-formula";
-import { featureResultSources, filterResultSources, resultFilterSchema } from "@/modules/report/domain/result-sources";
+import { explorationSnapshotSchema, passageSchema } from "@/modules/patent-search/contracts/exploration";
+import { explorationSources, featureStrategy, featureResultSources, filterResultSources, resultFilterSchema } from "@/modules/report/domain/result-sources";
 import { validateWorkbenchFormula } from "@/modules/patent-search/domain/formula";
 import { getAnonymousResourceId } from "@/modules/conversations/server/anonymous-session";
 import {
@@ -50,6 +51,7 @@ const snapshotSchema = z.object({
         publicationDate: z.string().max(50),
         abstract: z.string().max(10000),
         retrievalRouteIds: z.array(z.string().min(1)).optional(),
+        passage: passageSchema.optional(),
       }),
     )
     .max(20),
@@ -57,10 +59,13 @@ const snapshotSchema = z.object({
 });
 const inputSchema = snapshotSchema.extend({
   id: z.string().uuid().optional(),
+  exploration: explorationSnapshotSchema.optional(),
   pageCursors: z.record(z.string().max(512)).optional(),
+  resultFilter: resultFilterSchema.optional(),
   featureSearch: z.object({
     disclosure: parsedDisclosureSchema,
     retrievalPlan: retrievalPlanSchema,
+    connector: z.enum(["OR", "AND"]).optional(),
     resultFilter: resultFilterSchema.optional(),
     candidates: z.array(snapshotSchema.shape.results.element).max(50).optional(),
     warnings: z.array(z.string().max(1000)).max(20),
@@ -69,14 +74,15 @@ const inputSchema = snapshotSchema.extend({
   try {
     if (value.featureSearch) {
       const { retrievalPlan, resultFilter } = value.featureSearch;
-      const selected = resultFilter
-        ? filterResultSources(featureResultSources(retrievalPlan), resultFilter) : retrievalPlan.routes;
-      const allowed = new Set(selected.map(source => source.id));
-      if (!allowed.size || value.results.some(item => item.retrievalRouteIds?.some(id => !allowed.has(id)))) {
+      const sources = value.exploration ? explorationSources(featureStrategy(retrievalPlan, value.featureSearch.connector, value.exploration.counts?.solution ? value.featureSearch.disclosure.technicalSolution : undefined)) : featureResultSources(retrievalPlan);
+      const allowed = new Set(sources.map(source => source.id));
+      const selected = new Set(filterResultSources(sources, resultFilter ?? {}).map(source => source.id));
+      if (!selected.size || value.results.some(item => item.retrievalRouteIds?.some(id => !allowed.has(id))
+        || (item.retrievalRouteIds?.length && !item.retrievalRouteIds.some(id => selected.has(id))))) {
         context.addIssue({ code: z.ZodIssueCode.custom, message: "检索来源与当前筛选条件不一致" });
         return z.NEVER;
       }
-      const fields = featureHistoryFields(retrievalPlan, value.ipcList);
+      const fields = featureHistoryFields(retrievalPlan, value.ipcList, value.featureSearch.connector);
       // 旧客户端可能仍只上传了首条式。以逐项校验后的完整计划为准。
       if ((value.formula !== null || fields.formula === null) && (value.keywords.length || !fields.keywords.length))
         return { ...value, ...fields };

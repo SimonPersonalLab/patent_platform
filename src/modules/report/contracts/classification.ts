@@ -102,3 +102,13 @@ export type DocumentClassificationInput = z.input<
 export type DocumentClassificationResult = z.infer<
   typeof documentClassificationResultSchema
 >;
+
+// 只有复核步骤能写入人工记录，模型的输出契约不包含该字段。
+const category = documentClassificationResultSchema.shape.category;
+export const reviewedClassificationSchema = documentClassificationResultSchema.extend({
+  manualReview: z.object({
+    originalCategory: category,
+    changes: z.array(z.object({ from: category, to: category, at: z.string().datetime() })),
+  }).optional(),
+});
+export type ReviewedClassification = z.infer<typeof reviewedClassificationSchema>;

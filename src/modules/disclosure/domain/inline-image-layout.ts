@@ -1,4 +1,5 @@
-import type { DisclosureState } from "../contracts";
+import { tablesForSection } from "./disclosure-tables";
+import type { DisclosureState, DisclosureTable, SectionKey } from "../contracts";
 import { readFigureTitle, normalizeFigureName } from "./figure-names";
 import { solutionRevisions } from "./solution-revisions";
 
@@ -47,14 +48,17 @@ export function inlineBodyWithoutDuplicateCaptions(text: string, images: Disclos
   const parts: string[] = [];
   for (const range of removed) { parts.push(text.slice(cursor, range.start)); cursor = range.end; }
   parts.push(text.slice(cursor));
-  return { text: parts.join(""), images: adjusted };
+  return { text: parts.join(""), images: adjusted,
+    adjustedOffset: (offset: number) => offset - removed.reduce((sum, range) =>
+      sum + Math.max(0, Math.min(offset, range.end) - range.start), 0),
+  };
 }
 
 export function moveImageOffset(offset: number, start: number, end: number, replacementLength: number): number {
   return offset <= start ? offset : offset >= end ? offset + replacementLength - (end - start) : start + replacementLength;
 }
 
-export function remapImageOffsets(images: DisclosureState["images"], before: string, after: string): DisclosureState["images"] {
+export function remapImageOffsets<T extends { textOffset?: number }>(images: T[], before: string, after: string): T[] {
   if (before === after) return images;
   const parts = solutionRevisions(before, after);
   return images.map(image => {
@@ -70,4 +74,29 @@ export function remapImageOffsets(images: DisclosureState["images"], before: str
     }
     return { ...image, textOffset: after.length };
   });
+}
+
+export function remapTableOffsets(state: DisclosureState, section: SectionKey, before: string, after: string) {
+  const placements = state.tablePlacements?.filter(item => item.section === section && item.textOffset !== undefined);
+  if (!placements?.length) return;
+  const updated = remapImageOffsets(placements, before, after);
+  placements.forEach((placement, index) => { placement.textOffset = updated[index].textOffset; });
+}
+
+/** 文档预览与 Word 使用相同的正文、图题去重和图表顺序。未记录位置的历史附表仍放在章末。 */
+export function inlineSection(state: DisclosureState, section: SectionKey) {
+  const original = state.sections[section];
+  const prepared = inlineBodyWithoutDuplicateCaptions(original,
+    state.images.filter(image => (image.section || "technicalSolution") === section));
+  const items: ({ offset: number } & ({ index: number } | { table: DisclosureTable }))[] =
+    prepared.images.map(image => {
+      const index = state.images.findIndex(item => item.id === image.id);
+      return { index, offset: imageTextOffset(image, index, prepared.text) };
+    });
+  for (const table of tablesForSection(state, section)) {
+    const sourceOffset = state.tablePlacements?.find(item => item.section === section && item.tableId === table.id)?.textOffset;
+    const offset = prepared.adjustedOffset(Math.min(sourceOffset ?? original.length, original.length));
+    items.push({ table, offset });
+  }
+  return { text: prepared.text, items: items.sort((a,b) => a.offset - b.offset) };
 }

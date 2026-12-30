@@ -9,7 +9,7 @@ function cssBorder(border: Border | undefined) {
   return `${border.size / 8}pt ${border.style === "single" ? "solid" : border.style} #${border.color}`;
 }
 
-function MaterialTable({ table }: { table: DisclosureTable }) {
+export function MaterialTable({ table }: { table: DisclosureTable }) {
   const { rows, columns } = layoutDisclosureTable(table);
   const width = columns.reduce((sum, column) => sum + column, 0);
   const border = (side: keyof NonNullable<DisclosureTable["borders"]>) =>
@@ -70,8 +70,12 @@ export function DisclosureSectionTables({ state, section, disabled, onRemove }: 
   disabled?: boolean;
   onRemove?: (id: string) => void;
 }) {
-  return tablesForSection(state, section).map(table => (
+  const warnings = state.issues.filter(item => item.section === section && item.message.startsWith("附表核对"));
+  return <>
+    {warnings.map(item => <p className="break-words text-sm text-destructive" role="status" key={item.message}>{item.message}</p>)}
+    {tablesForSection(state, section).map(table => (
     <div key={table.id} className="min-w-0">
+      <p className="text-sm text-muted-foreground">表{(state.tablePlacements?.findIndex(item => item.section === section && item.tableId === table.id) ?? 0) + 1} · {table.rows.length} 行</p>
       <MaterialTable table={table} />
       {onRemove && state.tablePlacements?.some(item =>
         item.section === section && item.tableId === table.id && isPastedTableSource(item.sourceId)
@@ -81,5 +85,5 @@ export function DisclosureSectionTables({ state, section, disabled, onRemove }: 
         </Button>
       )}
     </div>
-  ));
+  ))}</>;
 }

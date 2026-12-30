@@ -28,6 +28,16 @@ export function sectionImpactsFor(
   }));
 }
 
+/** 只移除原稿已经变化的本章建议。其他章节保留原建议，并标出依据变化。 */
+export function updateSuggestionsAfterEdit(state: DisclosureState, section: SectionKey) {
+  const related = dependencies[section];
+  state.suggestions = state.suggestions
+    .filter(patch => patch.section !== section)
+    .map(patch => related.includes(patch.section) ||
+      (section === "technicalSolution" && patch.section === "techBackground")
+      ? { ...patch, needsReview: true } : patch);
+}
+
 export function mergeSectionImpacts(
   existing: DisclosureState["sectionImpacts"],
   additions: DisclosureState["sectionImpacts"],

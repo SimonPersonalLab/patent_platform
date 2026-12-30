@@ -12,6 +12,7 @@ export function ReportFeatureFormulaEditor({
   formula,
   keywordLimit,
   toolbar,
+  preview,
   label,
   disabled,
   onStart,
@@ -21,6 +22,7 @@ export function ReportFeatureFormulaEditor({
   formula: string;
   keywordLimit?: number;
   toolbar?: React.ReactNode;
+  preview?: React.ReactNode;
   label: string;
   disabled?: boolean;
   onStart: () => void;
@@ -66,10 +68,12 @@ export function ReportFeatureFormulaEditor({
   const operators = getFormulaOperators(draft);
   return (
     <div
-      className={toolbar ? "space-y-3 border-t pt-4" : "space-y-3 rounded-xl border bg-background p-3 sm:p-4"}
+      className={toolbar
+        ? `flex flex-col gap-2 border-t pt-2 ${editing ? "" : "min-[500px]:[@media(max-height:540px)]:flex-row min-[500px]:[@media(max-height:540px)]:items-center min-[500px]:[@media(max-height:540px)]:gap-1"}`
+        : "space-y-3 rounded-xl border bg-background p-3 sm:p-4"}
       aria-label={`${label} 检索式编辑器`}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 [@media(max-height:360px)]:!gap-0.5 sm:gap-2 max-sm:[&_button]:px-2 max-sm:[&_button]:text-xs min-[500px]:[@media(max-height:540px)]:max-w-40">
         {toolbar || <span className="text-sm font-medium">检索式</span>}
         {!editing ? (
           <div className="flex flex-wrap gap-2">
@@ -132,12 +136,12 @@ export function ReportFeatureFormulaEditor({
       {editing && (
         <>
           <p className="text-xs text-muted-foreground">
-            可直接编辑文字，或选择 AND、OR、NOT（排除，写作 AND NOT）；选中文字后点击“括号”可将其分组。保存后同步关键词及分类号。
+            选中文字后点击“括号”分组。
           </p>
           {!!operators.length && (
             <div
               aria-label={`${label} 逻辑关系`}
-              className="rounded-lg bg-muted/40 p-3 text-sm leading-loose [overflow-wrap:anywhere]"
+              className="max-h-[30dvh] overflow-y-auto rounded-lg bg-muted/40 p-3 text-sm leading-loose [overflow-wrap:anywhere]"
             >
               {operators.map((operator, index) => (
                 <Fragment key={index}>
@@ -175,7 +179,7 @@ export function ReportFeatureFormulaEditor({
           )}
         </>
       )}
-      <Textarea
+      {!editing && preview ? preview : <Textarea
         ref={text}
         aria-label={`${label} 检索式`}
         aria-invalid={!!error}
@@ -183,7 +187,7 @@ export function ReportFeatureFormulaEditor({
         readOnly={!editing}
         disabled={disabled}
         maxLength={2000}
-        className={`${editing ? "min-h-32" : "min-h-16 max-h-32 overflow-y-auto"} font-mono text-sm leading-relaxed`}
+        className={`${editing ? "min-h-28 max-h-[36dvh]" : "h-[clamp(3rem,10dvh,6rem)] min-h-0 min-w-0 resize-none field-sizing-fixed"} overflow-y-auto font-mono text-sm leading-relaxed`}
         onChange={(event) => change(event.target.value)}
         onSelect={(event) => {
           selection.current = {
@@ -191,7 +195,7 @@ export function ReportFeatureFormulaEditor({
             end: event.currentTarget.selectionEnd,
           };
         }}
-      />
+      />}
       {editing && (
         <div className="flex flex-wrap items-center gap-2">
           <Input

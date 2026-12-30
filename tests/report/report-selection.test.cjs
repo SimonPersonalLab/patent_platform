@@ -34,7 +34,7 @@ test("通用问答仅提供一个检索报告入口，三个并列工具都可�
   }
 });
 
-test("结果可预览、看来源与详情、勾选及翻页，未选择时禁止生成", () => {
+test("结果可预览、按来源筛选、查看详情、勾选及翻页，未选择时禁止生成", () => {
   const view = renderToStaticMarkup(createElement(ReportPatentSelection, {
     items, state: { generatedFormula: '"电池" AND "冷却"', searchResult: { items, total: 16 } }, ids: [], conversationId: "conversation",
   }));
@@ -42,7 +42,8 @@ test("结果可预览、看来源与详情、勾选及翻页，未选择时禁�
   assert.equal((view.match(/type="checkbox"/g) || []).length, 10);
   assert.match(view, /下一页/);
   assert.match(view, /returnTo=patent-report&amp;conversationId=conversation/);
-  assert.match(view, /散热结构.*检索式命中.*语义命中.*查看详情/);
+  assert.match(view, /检索方式.*技术特征.*筛选本次结果.*散热结构.*查看详情/);
+  assert.doesNotMatch(view, /命中来源|检索式命中|语义命中|按相关性筛选|含整体方案语义/);
   const submit = /<button[^>]*>(?:(?!<\/button>)[\s\S])*?带入报告(?:(?!<\/button>)[\s\S])*?<\/button>/;
   assert.match(view.match(submit)[0], /disabled=""/);
   const selected = renderToStaticMarkup(createElement(ReportPatentSelection, {
@@ -57,7 +58,9 @@ test("选择按本次候选校验，允许选择第 11 篇之后的文献或只�
   const parse = (selectedPatentIds, uploadedReferences = []) => parseDocumentSelection({ selectedPatentIds, uploadedReferences }, items);
   assert.deepEqual(parse(["14", "1"]).selectedPatentIds, ["14", "1"]);
   assert.deepEqual(parse([], [upload]).selectedPatentIds, []);
-  for (const ids of [undefined, [], ["1","1"], ["unknown"], items.slice(0,11).map(p => p.id)])
+  const all = items.map(p => p.id);
+  assert.deepEqual(parse(all).selectedPatentIds, all);
+  for (const ids of [undefined, [], ["1","1"], ["unknown"]])
     assert.throws(() => parse(ids));
   assert.throws(() => parseDocumentSelection({ selectedPatentIds: ["2"] }, items, true));
   assert.doesNotThrow(() => parseDocumentSelection({
@@ -80,6 +83,21 @@ test("只填写公开号也保留检索条件，生成报告前再补方案", ()
 });
 
 const technicalSolution = "对电池包温升进行检测，并根据温差调整冷却流量的技术方案。";
+test("跨页带入和直接提交公开号均保留超过十篇的报告文献", async () => {
+  const { prepareSelectedReferences } = require("../../src/modules/report/server/direct-report.ts");
+  const { reportWorkflowContextSchema } = require("../../src/modules/report/contracts.ts");
+  const publicationNumbers = items.map(item => "CN" + item.docNumber + item.kind);
+  const lookup = async ({ docNumber }) => ({ items: [items[publicationNumbers.indexOf(docNumber)]] });
+  const selected = await prepareSelectedReferences({
+    selectedPatentIds: ["0"], publicationNumbers: publicationNumbers.slice(1), technicalSolution,
+  }, { searchResult: { items: [items[0]] }, manualSearch: {} }, lookup);
+  assert.deepEqual(selected.selectedPatentIds, items.map(item => item.id));
+  assert.equal(reportWorkflowContextSchema.shape.additionalPatents.parse(selected.additionalPatents).length, 15);
+  const direct = await prepareDirectReport({ technicalSolution, publicationNumbers }, lookup);
+  assert.deepEqual(direct.directReferences.selectedPatentIds, selected.selectedPatentIds);
+  assert.equal(direct.directReferences.searchResult.limit, items.length);
+});
+
 test("单独出报告只用上传件时无需检索，预览和结论标明指定文献范围", async () => {
   const { buildReportData } = require("../../src/modules/report/domain/report-data.ts");
   const { buildReportConclusionInput } = require("../../src/modules/report/domain/conclusion.ts");

@@ -99,12 +99,12 @@ function hierarchyPath(code: string, entries: Map<string, IpcDictionaryEntry>) {
 }
 
 
-export function readIpcCatalog(): Promise<IpcEntry[]> {
+export function readIpcCatalog(refresh = false): Promise<IpcEntry[]> {
   const hash = process.env.IPC_REDIS_KEY || "classifications:ipc";
   const version = process.env.IPC_DICTIONARY_VERSION?.trim();
   const key = JSON.stringify([process.env.REDIS_URL, process.env.CLASSIFICATION_STORE, hash, version]);
   const { catalog } = state;
-  if (catalog?.key === key && catalog.expires > Date.now()) return catalog.entries;
+  if (!refresh && catalog?.key === key && catalog.expires > Date.now()) return catalog.entries;
   const entries = loadIpcCatalog(hash).then(async fresh => {
     if (catalog?.key !== key) return fresh;
     // HSCAN 遍历次序可能变化。内容未变就保留原对象，让文字索引和向量继续复用。

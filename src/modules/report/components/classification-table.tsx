@@ -1,9 +1,10 @@
 "use client";
 import Link from "next/link";
+import { Button } from "@/shared/ui/button";
 import { PatentQuickAnalysis } from "@/modules/patents/components/patent-quick-analysis";
 import { ReportFeatureMatchSummary, type FeatureMatchSummary } from "./report-feature-match-summary";
 import { ClassificationTypeLabel, ReportClassificationValidation } from "./report-classification-validation";
-import type { DocumentClassificationResult } from "../contracts/classification";
+import type { ReviewedClassification } from "../contracts/classification";
 import type { RetrievalPlan } from "@/modules/patent-search/contracts/retrieval";
 import { buildFeatureTree } from "../domain/feature-tree";
 import { formatDisclosureEvidence } from "../domain/classification-display";
@@ -40,7 +41,7 @@ type ComparisonRow = {
     kind?: string;
     source?: "database" | "uploaded";
   };
-  classification: Pick<DocumentClassificationResult, "candidateCategory" | "judgmentPath" | "ruleValidation"> & {
+  classification: Pick<ReviewedClassification, "candidateCategory" | "judgmentPath" | "ruleValidation" | "manualReview"> & {
     category: Category;
     featureMappings: FeatureComparison[];
     comparisonSummary?: ComparisonSummary;
@@ -67,6 +68,8 @@ export function ClassificationTable({
   disabled,
   categoryDisabled,
   evidenceOnly,
+  showEvidence,
+  onRequestScheme,
   onCategoryChange,
   conversationId,
   plan,
@@ -75,6 +78,8 @@ export function ClassificationTable({
   disabled?: boolean;
   categoryDisabled?: boolean;
   evidenceOnly?: boolean;
+  showEvidence?: boolean;
+  onRequestScheme?: () => void;
   onCategoryChange: (index: number, category: Category) => void;
   conversationId?: string | null;
   plan?: RetrievalPlan;
@@ -132,7 +137,7 @@ export function ClassificationTable({
                   </p>
                   <ReportFeatureMatchSummary patent={item.patent} />
                   {item.patent.source !== "uploaded" && <div className="mt-3"><PatentQuickAnalysis number={number} title={item.patent.title} disabled={disabled} /></div>}
-                  {evidenceOnly && item.classification.featureMappings.length > 0 && <details className="mt-3 text-sm">
+                  {(evidenceOnly || showEvidence) && item.classification.featureMappings.length > 0 && <details className="mt-3 text-sm">
                     <summary className="cursor-pointer font-medium">查看逐项证据</summary>
                     <ul className="mt-2 space-y-3">
                       {item.classification.featureMappings.map((mapping, index) => <li key={index}>
@@ -159,10 +164,15 @@ export function ClassificationTable({
                 <TableCell className="col-start-1 row-start-2 min-w-0 whitespace-normal [overflow-wrap:anywhere] p-0 align-top sm:col-start-2 sm:row-start-1">
                   {evidenceOnly ? <>
                     <span className="mb-1 block text-xs text-muted-foreground">专利类型</span>
-                    <p className="text-sm font-medium text-muted-foreground">{categoryLabel[item.classification.category]}</p>
+                    {onRequestScheme ? (
+                      <Button type="button" size="sm" variant="outline" className="w-full"
+                        aria-label={`为${item.patent.title}确认方案`} disabled={disabled || categoryDisabled} onClick={onRequestScheme}>
+                        先确认方案
+                      </Button>
+                    ) : <p className="text-sm font-medium text-muted-foreground">{categoryLabel[item.classification.category]}</p>}
                     <ReportClassificationValidation result={item.classification} displayIds={displayIds} plan={plan} />
                   </> : <>
-                    <ClassificationTypeLabel title={item.patent.title} disabled={disabled}
+                    <ClassificationTypeLabel title={item.patent.title} disabled={disabled} scopeConfirmed={showEvidence}
                       result={item.classification} displayIds={displayIds} plan={plan} />
                     <Select
                       value={item.classification.category}
@@ -189,6 +199,11 @@ export function ClassificationTable({
                         <SelectItem value="EXCLUDE">不纳入报告</SelectItem>
                       </SelectContent>
                     </Select>
+                    {item.classification.manualReview && (
+                      <p className="mt-1.5 text-xs leading-5 text-muted-foreground">
+                        人工修改 · 原为{categoryLabel[item.classification.manualReview.originalCategory]}
+                      </p>
+                    )}
                   </>}
                 </TableCell>
               </TableRow>

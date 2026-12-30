@@ -8,6 +8,7 @@ export function formatReportReference(item: ReportData["searchResults"][number])
     ? [formatPublicationNumber({ docNumber: item.publicationNumber }), `/${item.title}`]
     : [item.title];
   const comparison = [
+    item.reviewScope ? `评价方案：${item.reviewScope}` : "",
     item.similarities ? `相同点：${item.similarities}` : "",
     item.category !== "X" && item.differences ? `不同点：${item.differences}` : "",
   ].filter(Boolean);

@@ -2,7 +2,8 @@
 import { AlertMessage } from "@/shared/ui/alert";
 import { isOperationAbort, useCancellableOperation } from "@/shared/hooks/use-cancellable-operation";
 
-import { useEffect, useRef, useState } from "react";
+import { withFormulaDefaults } from "../domain/report-keyword-formula";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import type { SearchStrategy } from "@/modules/patent-search/contracts/agent";
 import { ReportSearchStart, PatentQueryForm, newSearchDraft, type ReportInputMode } from "./report-search-start";
@@ -11,7 +12,8 @@ import { ReportMaterials } from "./report-materials";
 import { patentNumberForAnalysis } from "@/modules/patents/domain/patent-number";
 import { referenceHeaderIssue, type Publication } from "../domain/reference-input";
 import { ReportLoadingContext, ReportPageHeader, ReportStepNavigation } from "./report-step-heading";
-import { featurePlanFormula } from "../domain/report-keyword-formula";
+import { featureExploration } from "@/modules/patent-search/domain/search-units";
+import { initialExploration } from "@/modules/patent-search/contracts/exploration";
 import { formatPatentPublicationNumber } from "../domain/comparison-summary";
 import { ReportPatentSelection, readSelection, saveSelection, type Patent as ResultPatent } from "./report-patent-selection";
 import {
@@ -26,6 +28,7 @@ import { readDisclosureFile, removeDisclosureFile, saveDisclosureFile } from "..
 import { validateDisclosureUpload } from "@/modules/report/domain/disclosure-upload";
 import type { ClassificationDecisionV2 } from "@/modules/report/contracts/classification-v2";
 import { ReportSearchGuidance, ReportWarnings } from "@/modules/report/components/report-search-guidance";
+import { singleRouteCombinations } from "../domain/feature-combinations";
 import { ReportFormulaPicker } from "./report-formula-picker";
 import { ReportFeatureSearchEditor, isFeatureSearchReady } from "./report-feature-search-editor";
 import type { RetrievalPlan } from "@/modules/patent-search/contracts/retrieval";
@@ -42,7 +45,8 @@ import { ReportToolPanel, ReportTools, type ReportTool } from "./report-tools";
 import { buildReportPreviewData } from "@/modules/report/domain/report-data";
 import { buildScopedAuthorizationBasis } from "../domain/authorization-basis";
 import { formatClassificationExplanation, hasRetryableAnalyses } from "@/modules/report/domain/classification-display";
-import { applyTargetCategoryEdits, targetCategoryEditsSchema } from "../domain/manual-target-categories";
+import { applyTargetCategoryEdits, changeCategory, needsSchemeConfirmation, scopeText, withManualScopes, type ManualScope } from "../domain/manual-target-categories";
+import { ManualSchemeConfirmation } from "./manual-scheme-confirmation";
 import {
   ChatSidebar,
   type SidebarConversation,
@@ -54,7 +58,7 @@ import { Input } from "@/shared/ui/input";
 import { normalizeInventionName } from "@/modules/disclosure/domain/material-basic-info";
 import { Label } from "@/shared/ui/label";
 import { reportEvaluationFactsSchema, restoreReportEvaluationDraft } from "@/modules/report/domain/evaluation-confirmation";
-import { checkpoint, formulaViews, initialResults, reportViews, searchViews, type ReportView, type WorkspaceDraft } from "../domain/workspace-draft";
+import { type SearchReference, checkpoint, formulaViews, initialResults, reportViews, searchViews, type ReportView, type WorkspaceDraft } from "../domain/workspace-draft";
 import { recoverWorkspaceDraft, useWorkspaceDraft } from "./use-workspace-draft";
 import { useEvaluationDraft } from "./use-evaluation-draft";
 
@@ -86,56 +90,7 @@ type UploadedReference = {
   availableSections: Array<"claims" | "description" | "drawings">;
 };
 
-type Classification = {
-  patent: Patent;
-  classification: {
-    category: "X" | "Y" | "A" | "EXCLUDE" | "REVIEW_REQUIRED";
-    subtype?: string;
-    requiresHumanReview?: boolean;
-    riskFlags?: string[];
-    confidence: "高" | "中" | "低";
-    conclusion: string;
-    comparisonSummary?: { similarities: string; differences: string };
-    metrics?: {
-      coverageRate: number;
-      weightedCoverageRate: number;
-      innovationOverlap: boolean;
-      combinationRequired: boolean;
-      combinedCoverageRate: number;
-      motivationScore: "High" | "Low";
-      combinationDocumentIds: string[];
-      motivationReason: string;
-      closestDocumentId?: string;
-      featureGapIds: string[];
-    };
-    decisionAudit?: {
-      factualAnalysis: "completed";
-      ruleRelationship:
-        | "X"
-        | "Y"
-        | "A"
-        | "EXCLUDE"
-        | "REVIEW_REQUIRED"
-        | "NONE";
-      verification: "yes" | "no";
-      verificationReason?: string;
-      verifiedByThreeAgents: boolean;
-    };
-    evidenceChain?: {
-      abstractScreening: "进入深度比对" | "摘要不相关" | "摘要不足";
-      abstractReason: string;
-      claimComparison: "已完成" | "缺少权利要求" | "未进入";
-      fullTextVerification: "已完成" | "材料不足" | "未进入";
-      availableSections: Array<"claims" | "description" | "drawings">;
-    };
-    featureMappings: Array<{
-      targetFeature: string;
-      referenceDisclosure: string;
-      assessment: "已披露" | "未披露" | "部分披露";
-    }>;
-    reviewNote: string;
-  };
-};
+type Classification = NonNullable<ReportWorkflowContext["classifications"]>[number];
 
 type ReportTask = {
   legacy?: boolean;
@@ -188,7 +143,7 @@ type WorkspaceHistory = {
   file?: File;
   recovered?: boolean;
   revision?: number;
-  roles?: Partial<Record<"formula" | "search" | "report" | "materials", string>>;
+  roles?: Partial<Record<"restoredSearch" | "formula" | "search" | "report" | "materials", string>>;
   tasks?: ReportTask[];
 };
 
@@ -202,6 +157,10 @@ function reportSolution(task: ReportTask | null): string {
   const pending = task?.pendingApproval?.kind === "strategy" ? task.pendingApproval.data?.disclosure : undefined;
   return disclosure?.technicalSolution?.trim() || pending?.technicalSolution?.trim()
     || disclosure?.keyTechnicalFeatures?.join("，").trim() || pending?.keyTechnicalFeatures?.join("，").trim() || "";
+}
+
+function asReference({ id, title, docNumber, kind, country, pubDate }: SearchReference): SearchReference {
+  return { id, title: (title || "").slice(0, 1000), docNumber: docNumber || "", kind: kind || "", country, pubDate: pubDate || "" };
 }
 
 function candidates(task: ReportTask | null): ResultPatent[] {
@@ -224,6 +183,7 @@ function savedConditions(task: ReportTask | null) {
   if (state?.directReport) return newSearchDraft();
   const pending = task?.pendingApproval?.kind === "strategy" ? task.pendingApproval.data : null;
   const manual = pending?.manualSearch ?? state?.manualSearch;
+  if (manual?.exploration?.mode === "semantic") return newSearchDraft("", manual);
   return newSearchDraft(manual?.formula || pending?.generatedFormula || state?.generatedFormula || "",
     manual ?? pending?.strategy ?? state?.strategy);
 }
@@ -261,6 +221,7 @@ export function ReportWorkspace({
   embedded = false,
   active = true,
   landingTool = "formula",
+  initialSearch,
   initialConversationId,
   requestKey = 0,
   onExit,
@@ -271,6 +232,7 @@ export function ReportWorkspace({
   embedded?: boolean;
   active?: boolean;
   landingTool?: ReportTool;
+  initialSearch?: SearchStrategy;
   initialConversationId?: string | null;
   requestKey?: number;
   onExit?: () => void;
@@ -303,16 +265,20 @@ export function ReportWorkspace({
   const [reportView, setReportView] = useState<ReportView>("materials");
   const [searchView, setSearchView] = useState<"conditions" | "results">("conditions");
   const [resultView, setResultView] = useState(initialResults);
-  const [grouped, setGrouped] = useState<boolean | undefined>();
+  const [grouped, setGrouped] = useState<boolean | undefined>(initialSearch ? false : undefined);
   const [applied, setApplied] = useState<ReportTask | null>(null);
   const restoring = useRef<WorkspaceHistory | null>(null);
   const workspaceSave = useWorkspaceDraft();
-  const [queryDraft, setQueryDraft] = useState<SearchStrategy | null>(null);
+  const [incomingSolution, setIncomingSolution] = useState(initialSearch?.exploration?.solutionText ?? initialSearch?.exploration?.semanticText ?? "");
+  const [queryDraft, setQueryDraft] = useState<SearchStrategy | null>(() => initialSearch ? newSearchDraft(initialSearch.formula, initialSearch) : null);
   const [confirmedFormula, setConfirmedFormula] = useState("");
   const [solutionEdit, setSolutionEdit] = useState<string | null>(null);
+  const [editedFormulaId, setEditedFormulaId] = useState<string>();
   const [parsedSource, setParsedSource] = useState<{ source: File | string; solution: string } | null>(null);
   const [numbers, setNumbers] = useState("");
   const [publications, setPublications] = useState<Publication[]>([]);
+  const [picked, setPicked] = useState<SearchReference[]>([]);
+  const [favorites, setFavorites] = useState<SearchReference[]>([]);
   const [selection, setSelection] = useState<string[]>([]);
   const [formulaView, setFormulaView] = useState<"source" | "editor">("source");
   const [materialStatus, setMaterialStatus] = useState("");
@@ -325,7 +291,8 @@ export function ReportWorkspace({
   const [error, setError] = useState("");
   const [formulaEditor, setFormulaEditor] = useState<ReturnType<typeof readFormulaEditor>>(null);
   const strategy = formulaEditor?.strategy;
-  const featurePlan = formulaEditor?.plan ?? null;
+  const featurePlan = useMemo(() => formulaEditor?.plan ? withFormulaDefaults(formulaEditor.plan) : null, [formulaEditor?.plan]);
+  const chooseFeatures = !!featurePlan && featurePlan.preparationStage !== "features";
   const updateStrategy = (changes: Partial<SearchStrategy>) =>
     setFormulaEditor(current => current && { ...current, strategy: { ...current.strategy, ...changes } });
   const setFeaturePlan = (plan: RetrievalPlan) =>
@@ -337,6 +304,8 @@ export function ReportWorkspace({
     UploadedReference[]
   >([]);
   const [classifications, setClassifications] = useState<Classification[]>([]);
+  const [manualScopes, setManualScopes] = useState<ManualScope[]>([]);
+  const [confirmingScheme, setConfirmingScheme] = useState(false);
   const [targetCategoryEdits, setTargetCategoryEdits] = useState<Array<{ targetId: string; documentId: string; category: Classification["classification"]["category"] }>>([]);
   const [evaluation, setEvaluation] = useState(initialReportEvaluation);
   const evaluationDraftSave = useEvaluationDraft(analysis?.id, analysis?.pendingApproval?.kind === "evaluation-input" && !busy);
@@ -346,7 +315,7 @@ export function ReportWorkspace({
   const state: ReportWorkflowContext | undefined = reportData(analysis);
   const excludedReferences = [...(state?.excludedSearchPatents ?? []), ...(state?.excludedUploadedReferences ?? [])];
   const selectionItems = candidates(searchTask);
-  const savedSolution = reportSolution(formulaTask) || reportSolution(searchTask);
+  const savedSolution = reportSolution(formulaTask) || reportSolution(searchTask) || incomingSolution;
   const disclosureText = disclosureDraft ?? (formulaTask?.state?.keywordPlan ? "" : savedSolution);
   // 创建接口返回后，后台仍需将检索方案推进到可编辑状态。
   const savingFormula = report?.status === "active" && report.currentStage === "prepare-report-strategy" && !pending;
@@ -396,6 +365,8 @@ export function ReportWorkspace({
     setGrouped(undefined);
     setClassifications([]);
     setTargetCategoryEdits([]);
+    setManualScopes([]);
+    setConfirmingScheme(false);
     setEvaluation(initialReportEvaluation);
     setConclusion("");
     setFormulaPreview({ inputKey: "", formula: "", ready: false });
@@ -405,12 +376,16 @@ export function ReportWorkspace({
     setFormulaEditor(null);
     setSearchView("conditions");
     setSolutionEdit(null);
+    setEditedFormulaId(undefined);
     setParsedSource(null);
     setNumbers("");
     setPublications([]);
     setQueryDraft(null);
+    setIncomingSolution("");
     setConfirmedFormula("");
     setSelection([]);
+    setPicked([]);
+    setFavorites(history?.draft?.search.favorites ?? []);
     setUploadedReferences([]);
     setFile(history?.file ?? null);
     setFileKey(history?.draft?.formula.fileKey);
@@ -433,9 +408,11 @@ export function ReportWorkspace({
     setReportView(index >= 0 && index <= reportViews.indexOf(page) ? reportViews[index] : page);
     setClassifications(rows.map(item => {
       const edit = draft?.categories.find(entry => entry.id === item.patent.id);
-      return edit ? { ...item, classification: { ...item.classification, category: edit.category } } : item;
+      return edit ? { ...item, classification: changeCategory(item.classification, edit.category) } : item;
     }));
     setTargetCategoryEdits(draft?.targetEdits ?? []);
+    setManualScopes(draft?.manualScopes ?? []);
+    setConfirmingScheme(false);
     setEvaluation(draft?.evaluation ?? restoreReportEvaluationDraft(saved, approval?.kind === "evaluation-input" ? approval.data || {} : {}));
     setConclusion(draft?.conclusion ?? saved?.conclusion ?? "");
   }
@@ -444,9 +421,10 @@ export function ReportWorkspace({
     const items = candidates(task);
     setSearchTask(task);
     setSearchView(draft?.view ?? (reportPage(task) === "materials" ? "results" : "conditions"));
-    setSelection(draft ? items.filter(item => draft.selection.includes(item.id)).map(item => item.id)
+    setPicked(draft?.picked ?? []);
+    setSelection(draft ? draft.selection.filter(id => items.some(item => item.id === id) || draft.picked?.some(item => item.id === id))
       : readSelection(task.workflowRunId, items, task.state?.selectedPatentIds || []));
-    setResultView(draft ? { page: draft.page, filter: draft.filter, onlySelected: draft.onlySelected, resultFilter: draft.resultFilter } : initialResults);
+    setResultView(draft ? { page: draft.page, filter: draft.filter, onlySelected: draft.onlySelected, resultFilter: draft.resultFilter, channel: draft.channel, cursors: draft.cursors, against: draft.against } : initialResults);
   }
 
   function restoreHistory(current: ReportTask, history: WorkspaceHistory) {
@@ -456,7 +434,8 @@ export function ReportWorkspace({
       tasks.find(task => task.id === roles?.[role]) ?? null;
     const ready = current.status === "completed" || current.status === "awaiting_approval";
     const formula = taskFor("formula") ?? (ready && readFormulaEditor(current) ? current : null);
-    const search = taskFor("search") ?? (ready && !current.state?.directReport &&
+    const restored = draft?.checkpoint === checkpoint(current) ? taskFor("restoredSearch") : null;
+    const search = restored ?? taskFor("search") ?? (ready && !current.state?.directReport &&
       (current.state?.searchResult || current.pendingApproval?.kind === "document-selection") ? current : null);
     const resumingReport = current.status === "active" && reportPage(current) !== "materials";
     const output = resumingReport ? current : taskFor("report") ?? (ready && reportPage(current) !== "materials" ? current : null);
@@ -615,7 +594,10 @@ export function ReportWorkspace({
 
   const formulaSource = inputMode === "file" ? file : inputMode === "text" ? disclosureText.trim() : null;
   const solutionDraft = solutionEdit;
-  const setSolutionDraft = setSolutionEdit;
+  const setSolutionDraft = (value: string) => {
+    setSolutionEdit(value);
+    setEditedFormulaId(formulaTask?.id);
+  };
   const requestFormulaSource = async (source: File | string, solutionOnly = false) => {
     const form = new FormData();
     if (typeof source === "string") form.append("text", source);
@@ -646,7 +628,9 @@ export function ReportWorkspace({
     try {
       let preparedStrategy;
       if (manualSearch) {
-        preparedStrategy = { manualSearch, technicalSolution: reportSolution(formulaTask) || reportSolution(searchTask) || undefined };
+        const linkPlan = confirmedFormula && !formulaTask?.legacy && !formulaEditor?.byKeyword && isFeatureSearchReady(featurePlan) && reportSolution(formulaTask);
+        preparedStrategy = { manualSearch, technicalSolution: savedSolution || (manualSearch.exploration?.mode === "semantic" ? manualSearch.exploration.semanticText : undefined),
+          ...(linkPlan ? { sourceTaskId: formulaTask?.id, featurePlan } : {}) };
       } else if (inputMode === "keywords") {
         setFormulaStage("keywords");
         preparedStrategy = { keywordInput: keywordText };
@@ -1047,11 +1031,15 @@ export function ReportWorkspace({
   const referencesChanged =
     JSON.stringify(uploadedReferences.map((item) => [item.id, item.pubDate || ""])) !==
     JSON.stringify((analysis?.state?.uploadedReferences || []).map((item: UploadedReference) => [item.id, item.pubDate || ""]));
-  const targetAnalyses: NonNullable<ReportWorkflowContext["agentTargetClassifications"]>["outputs"] | undefined = analysis?.state?.agentTargetClassifications?.outputs;
+  const reviewTargets = withManualScopes(state ?? {}, manualScopes);
+  const targetAnalyses = reviewTargets?.outputs;
+  const needsConfirmation = needsSchemeConfirmation({ agentTargetClassifications: reviewTargets,
+    classifications: state?.classifications, classificationV2: state?.classificationV2 });
+  const hasManualScopes = targetAnalyses?.some(output => output.manualScope);
   const targetAnalysisRows = targetAnalyses?.flatMap(output => output.results) || [];
   const hasTargetAnalysisResults = targetAnalysisRows.length > 0;
   const retryableAnalyses = hasRetryableAnalyses(
-    classifications, targetAnalysisRows, analysis?.state?.agentTargetClassifications?.evidenceOnly,
+    classifications, targetAnalysisRows, needsConfirmation,
   );
   const evaluationReady = reportEvaluationFactsSchema.safeParse(evaluation).success;
   const stage = pending?.kind ||
@@ -1070,7 +1058,6 @@ export function ReportWorkspace({
         ? 1 : 0;
   const manualSearch = pending?.kind === "strategy" && !report?.state?.keywordPlan ? report?.state?.manualSearch : undefined;
   const isSelection = !!materialTask;
-  const isStrategy = !report?.legacy && pending?.kind === "strategy" && !manualSearch;
   const hasSearchResults = !!searchTask;
   const showResults = hasSearchResults && searchView === "results";
   const hasFormulaEditor = !!formulaEditor;
@@ -1110,16 +1097,48 @@ export function ReportWorkspace({
     }
   };
   const selected = candidates(materialTask).filter(item => materialIds.includes(item.id));
-  const updateSelection = (ids: string[]) => {
+  const openRound = async (id: string, edit: boolean) => {
+    const running = operation.begin();
+    setBusy(true);
+    setError("");
+    try {
+      const response = await operation.request("/api/agent/reports/" + id, { method: "GET" });
+      const { report: task } = await response.json();
+      if (!response.ok || !task || task.conversationId !== activeConversationId) throw new Error("检索记录已过期");
+      if (!edit && searchTask?.id !== id) restoreSearch(task);
+      setQueryDraft(savedConditions(task));
+      setGrouped(false);
+      setSearchView(edit ? "conditions" : "results");
+    } catch (cause) {
+      if (!isOperationAbort(cause)) setError("无法读取本轮检索，请稍后重试。");
+    } finally {
+      operation.finish(running);
+      setBusy(false);
+    }
+  };
+  const updateSelection = (ids: string[], item?: SearchReference) => {
+    setPicked(previous => {
+      const next = previous.filter(value => ids.includes(value.id));
+      if (item && ids.includes(item.id) && !next.some(value => item.id === value.id)) next.push(asReference(item));
+      return next;
+    });
     setSelection(ids);
     if (searchTask) saveSelection(searchTask.workflowRunId, ids);
   };
   const bringToReport = () => {
     if (selection.length) {
+      const first = new Set(selectionItems.map(item => item.id));
+      const extra = picked.filter(item => selection.includes(item.id) && !first.has(item.id));
+      // 跨页和跨轮次的文献按公开号提交，服务端从库中重新核验，草稿不能充当报告证据。
+      const fromSearch = new Set([...selectionItems.filter(item => selection.includes(item.id)), ...extra]
+        .map(item => patentNumberForAnalysis(item.docNumber, item.kind)));
+      const keep = publications.filter(item => !item.fromSearch && !fromSearch.has(patentNumberForAnalysis(item.docNumber, item.kind)));
+      setPublications([...keep, ...extra.map(item => ({ ...item, fromSearch: true }))]);
       setMaterialTask(searchTask);
-      setMaterialIds([...selection]);
+      setMaterialIds(selection.filter(id => first.has(id)));
       const source = reportSolution(searchTask);
-      if (source && (!solutionEdit || !searchTask?.state?.manualSearch)) setSolutionEdit(source);
+      if (source && (solutionEdit === null || (materialTask?.id !== searchTask?.id &&
+          (searchTask?.state?.retrievalPlan || !searchTask?.state?.manualSearch)))) setSolutionEdit(source);
     }
     setReportView("materials");
     chooseTool("report");
@@ -1129,22 +1148,32 @@ export function ReportWorkspace({
   const previewMatches = strategy && !featurePlan &&
     formulaPreview.inputKey === reportFormulaInputKey(strategy.keywords || [], strategy.ipcCodes || [], strategy.keywordGroups);
   const previewReady = previewMatches && formulaPreview.ready;
-  const confirmFormula = (formula: string) => {
+  const confirmFormula = (formula: string, formulaLabels?: SearchStrategy["formulaLabels"]) => {
     setConfirmedFormula(formula);
-    setQueryDraft(current => ({ ...(current ?? savedQuery), formula }));
-    setGrouped(undefined);
+    const source = formulaEditor?.byKeyword ? "" : formulaEditor?.disclosure?.technicalSolution?.trim()
+      || formulaTask?.state?.disclosure?.technicalSolution?.trim() || originalSource;
+    setQueryDraft(current => ({ ...(current ?? savedQuery), formula, formulaLabels, docNumber: undefined,
+      exploration: formulaLabels || source ? featureExploration(formulaLabels, source) : undefined }));
+    setGrouped(false);
     setSearchView("conditions");
     chooseTool("search");
   };
   const sourceBlocks = formulaEditor?.disclosure?.sourceBlocks || featurePlan?.targetStructure?.sourceBlocks;
   const originalSource = (typeof parsedSource?.source === "string" ? parsedSource.source : "") ||
-    sourceBlocks?.map(block => block.text).join("\n\n") || reportSolution(formulaTask);
+    sourceBlocks?.map(block => block.text).join("\n\n") || formulaTask?.state?.disclosure?.technicalSolution || "";
   const extractedSolution = reportSolution(materialTask ?? searchTask ?? formulaTask) ||
     (parsedSource?.source === formulaSource ? parsedSource.solution : "");
-  const fixedSolution = !!(!materialTask?.legacy && selected.length && materialTask?.state?.retrievalPlan && !materialTask.state.manualSearch && reportSolution(materialTask));
-  const solution = fixedSolution ? reportSolution(materialTask) : solutionDraft ?? extractedSolution;
+  const solution = solutionDraft ?? extractedSolution;
+  // 保留空草稿。仅当方案与本轮选篇时的原文一致时才复用已确认的技术特征。
+  const fixedSolution = !!(!materialTask?.legacy && (selected.length || publications.some(item => item.fromSearch)) &&
+    materialTask?.state?.retrievalPlan && extractedSolution && solution.trim() === extractedSolution);
+  // 区分修改本次带入的原文和生成检索式之前就有的独立草稿。
+  const latestSolution = reportSolution(formulaTask);
+  const resetSolution = extractedSolution && solution !== extractedSolution &&
+    (materialTask || !latestSolution || !solution || editedFormulaId === formulaTask?.id)
+    ? () => setSolutionEdit(extractedSolution) : undefined;
   // 修改分类后必须重新确认比对，避免翻页直接下载尚未更新的旧报告。
-  const reviewChanged = classifications.some(item => {
+  const reviewChanged = manualScopes.length > 0 || classifications.some(item => {
     const saved = state?.classifications?.find(row => row.patent.id === item.patent.id);
     return saved && saved.classification.category !== item.classification.category;
   }) || targetCategoryEdits.some(edit => {
@@ -1175,36 +1204,23 @@ export function ReportWorkspace({
         preview: previewMatches && (formulaPreview.ready || formulaPreview.edited) ? formulaPreview.formula : undefined,
         previewMode: previewMatches ? formulaPreview.mode : undefined,
       },
-      search: { id: searchTask?.id ?? null, view: searchView, grouped, query: queryDraft, selection, ...resultView },
+      search: { id: searchTask?.id ?? null, view: searchView, grouped, query: queryDraft, selection, picked, favorites, ...resultView },
       report: {
         id: analysis?.id ?? null, checkpoint: analysis ? checkpoint(analysis) : undefined, view: reportView,
         sourceId: materialTask?.id ?? null, ids: materialIds,
         solution: solutionEdit, numbers, publications, uploads: uploadedReferences,
         categories: classifications.map(item => ({ id: item.patent.id, category: item.classification.category })),
-        targetEdits: targetCategoryEdits, evaluation, conclusion,
+        targetEdits: targetCategoryEdits, manualScopes, evaluation, conclusion,
       },
     });
   }, [activeConversationId, report, applied, busy, active, tool, formulaTask, formulaView, inputMode, disclosureDraft, fileKey, keywordText,
-    strategy, featurePlan, confirmedFormula, formulaPreview, searchTask, searchView, grouped, queryDraft, selection, resultView,
-    analysis, reportView, materialTask, materialIds, solutionEdit, numbers, publications, uploadedReferences, classifications, targetCategoryEdits, evaluation, conclusion]);
+    strategy, featurePlan, confirmedFormula, formulaPreview, searchTask, searchView, grouped, queryDraft, selection, picked, favorites, resultView,
+    analysis, reportView, materialTask, materialIds, solutionEdit, numbers, publications, uploadedReferences, classifications, targetCategoryEdits, manualScopes, evaluation, conclusion]);
 
-  const submitSearch = (query: SearchStrategy) => {
-    if (manualSearch) return resume("strategy", "approve", { manualSearch: query });
-    const planFormula = featurePlan ? isFeatureSearchReady(featurePlan) ? featurePlanFormula(featurePlan) : ""
-      : previewReady ? formulaPreview.formula : "";
-    if (isStrategy && strategy?.topic?.trim() && planFormula && query.formula === planFormula &&
-        !query.docNumber && !query.applicant && !query.dateFrom && !query.dateTo && !query.appDateFrom && !query.appDateTo && !query.kind && query.sortBy === "relevance") {
-      return resume("strategy", "approve", {
-        strategy: { ...strategy, topic: normalizeInventionName(strategy.topic) },
-        generatedFormula: planFormula,
-        ...(featurePlan ? { retrievalPlan: featurePlan } : {}),
-        targetClaimsText: "",
-      });
-    }
-    return createReport(query);
-  };
+  // 每次检索独立保存。切换分组、选择子集或添加筛选条件均不改变检索方式。
+  const submitSearch = (query: SearchStrategy) => createReport(query);
   const submitMaterials = async (additional: string[]) => {
-    if (isSelection && !materialTask?.legacy && (selected.length || materialTask?.state?.directReport)) {
+    if (isSelection && !materialTask?.legacy && (selected.length || materialTask?.state?.directReport || (materialTask?.state?.manualSearch?.exploration && additional.length))) {
       return resume("document-selection", "approve", {
         selectedPatentIds: selected.map(item => item.id), uploadedReferences, publicationNumbers: additional,
         technicalSolution: fixedSolution ? undefined : solution.trim(),
@@ -1338,17 +1354,18 @@ export function ReportWorkspace({
               </div>}
               {tool === "search" && !showResults && <div className="report-input">
                 <PatentQueryForm key={searchTask?.workflowRunId || "draft"} grouped={grouped} onGrouped={setGrouped} draft={queryDraft ?? savedQuery}
-                  onChange={setQueryDraft} originalFormula={originalFormula} busy={locked} onError={setError}
+                  onChange={setQueryDraft} incoming={!!incomingSolution} originalFormula={originalFormula || (incomingSolution && initialSearch?.formula) || ""} busy={locked} onError={setError}
                   onSubmit={submitSearch} />
               </div>}
             </>}
             {reportOpen && preparing && <div className="report-input">
-              <ReportMaterials solution={solution} fixedSolution={fixedSolution} onSolution={setSolutionDraft}
+              <ReportMaterials solution={solution} reusePlan={fixedSolution} onSolution={setSolutionDraft} onResetSolution={resetSolution}
                 fromFormula={!!extractedSolution && (fixedSolution || solutionDraft === null || solution === extractedSolution)}
                 extracting={materialStatus.includes("技术方案") && busy && !solution}
                 onReadFile={readSolution} selected={selected} onRemove={id => setMaterialIds(materialIds.filter(value => value !== id))}
-                onUseSolution={!fixedSolution && reportSolution(formulaTask) && solution !== reportSolution(formulaTask)
-                  ? () => setSolutionEdit(reportSolution(formulaTask)) : undefined}
+                onUseSolution={!fixedSolution && latestSolution && solution !== latestSolution &&
+                  (!resetSolution || extractedSolution !== latestSolution)
+                  ? () => setSolutionEdit(latestSolution) : undefined}
                 busy={controlsDisabled} uploads={uploadedReferences} onUploads={setUploadedReferences}
                 publications={publications} onAddNumbers={addPublications} onRemoveNumber={index => setPublications(items => items.filter((_, i) => i !== index))}
                 onUpload={uploadPatentReferences} numbers={numbers} onNumbers={setNumbers} onSubmit={submitMaterials} />
@@ -1397,10 +1414,6 @@ export function ReportWorkspace({
               <Card className="formula-editor" hidden={tool !== "formula" || !showFormulaEditor} key={formulaEditor.id}>
                 <CardHeader>
                   <div><h2 className="text-2xl font-semibold tracking-tight">检索式</h2></div>
-                  <p className="text-sm text-muted-foreground">
-                    {formulaEditor.byKeyword ? "点击关键词可查看拓展词。确认检索式后，可在专利检索中调整条件。" :
-                      featurePlan ? "点击“生成检索式”选择要组合的检索式，默认用 OR 连接。" : "调整分类号和关键词，生成检索式后可继续设置检索条件。"}
-                  </p>
                   {tool === "formula" && showFormulaEditor && (loading || (previewLoading &&
                     <AlertMessage loading>正在生成检索式…</AlertMessage>))}
                 </CardHeader>
@@ -1420,7 +1433,11 @@ export function ReportWorkspace({
                   </div>
                   {featurePlan ? featurePlan.preparationStage !== "features" && (
                     <ReportFeatureSearchEditor sourceText={originalSource} plan={featurePlan} onChange={setFeaturePlan}
-                      onRetryKeywords={generateFeatureQueries} disabled={busy} stage="queries" />
+                      onRetryKeywords={generateFeatureQueries} disabled={busy} stage="queries"
+                      onGenerate={chooseFeatures ? confirmFormula : undefined} submitDisabled={!strategy.topic?.trim()}
+                      groupAction={chooseFeatures && featurePlan.routes.length === 1 && singleRouteCombinations(featurePlan.routes[0]) &&
+                        <ReportFormulaPicker plan={featurePlan} formula="" disabled={busy || !strategy.topic?.trim()}
+                          triggerLabel="按词组组合" onConfirm={confirmFormula} />} />
                   ) : <>
                   <SearchTermsEditor
                     ipcCodes={strategy.ipcCodes || []}
@@ -1441,7 +1458,7 @@ export function ReportWorkspace({
                     onChange={setFormulaPreview} onLoadingChange={setPreviewLoading}
                   />
                   </>}
-                  <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-end gap-2 border-t bg-background py-3">
+                  {!chooseFeatures && <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-end gap-2 border-t bg-background py-3">
                     {featurePlan?.preparationStage === "features" ? (
                       <Button aria-busy={busy} disabled={busy || !featurePlan.targetStructure} onClick={() => void generateFeatureQueries()}>
                         {busy ? "正在生成候选检索式…" : "生成候选检索式"}
@@ -1451,19 +1468,30 @@ export function ReportWorkspace({
                         disabled={busy || !strategy.topic?.trim() || !!featurePlan?.routes.some(route => route.formulaMode === "manual" && !route.formula)}
                         onConfirm={confirmFormula} />
                     )}
-                  </div>
+                  </div>}
                 </CardContent>
               </Card>
             )}
 
             {hasSearchResults && (
-              <div hidden={tool !== "search" || !showResults}>
+              <div className="report-search-results" hidden={tool !== "search" || !showResults}>
                 <ReportPatentSelection
                   key={searchTask.workflowRunId}
                   items={selectionItems} view={resultView} onView={setResultView}
                   state={searchTask.state ?? {}}
                   conversationId={searchTask.conversationId}
-                  ids={selection} onSelection={updateSelection}
+                  ids={selection} onSelection={updateSelection} picked={picked}
+                  taskId={searchTask.legacy ? undefined : searchTask.id} onRound={openRound}
+                  favorites={favorites}
+                  onFavorite={item => setFavorites(previous => previous.some(ref => ref.id === item.id)
+                    ? previous.filter(ref => ref.id !== item.id) : [...previous, asReference(item)])}
+                  onSimilar={item => {
+                    setQueryDraft({ ...newSearchDraft(), exploration: {
+                      ...initialExploration([item.title, item.abstract].filter(Boolean).join("\n")), mode: "semantic",
+                    } });
+                    setGrouped(false);
+                    openSearchView("conditions");
+                  }}
                   busy={locked}
                   onContinue={bringToReport}
                 />
@@ -1478,7 +1506,7 @@ export function ReportWorkspace({
                 </ReportPageHeader>
                 <Card>
                   <CardContent className="space-y-4">
-                    {retryableAnalyses && !referencesChanged && !analysis?.state?.classificationV2 && (
+                    {retryableAnalyses && !reviewChanged && !hasManualScopes && !referencesChanged && !analysis?.state?.classificationV2 && (
                         <Button type="button" variant="outline" disabled={controlsDisabled} onClick={() => void reanalyzeReferences()}>
                           重新核对待复核文献
                         </Button>
@@ -1490,32 +1518,49 @@ export function ReportWorkspace({
                     ) : classifications.length === 0 && (
                       <AlertMessage tone="warning">继续评估将生成不含对比文献的报告。</AlertMessage>
                     )}
-                    {!state?.directReport && <ReportSearchGuidance formula={state?.generatedFormula || ""} plan={state?.retrievalPlan} warnings={state?.retrievalWarnings} />}
-                    <ReportWarnings label="权利要求解析异常" messages={state?.claimParseIssues} />
-                    {analysis?.state?.classificationV2 && <AlertMessage tone="warning">
-                      <p>此记录来自已停用的分阶段判断流程。请重新进行智能体核对，更新分类结果。</p>
+                    {!state?.directReport && <ReportSearchGuidance plan={state?.retrievalPlan} warnings={state?.retrievalWarnings} />}
+                    {needsConfirmation && <ReportWarnings label="权利要求解析异常" messages={state?.claimParseIssues} />}
+                    {analysis?.state?.classificationV2 && !hasManualScopes && <AlertMessage tone="warning">
+                      <p>此记录来自旧版比对流程，可人工复核或重新比对。</p>
                       <Button type="button" variant="outline" disabled={controlsDisabled} onClick={() => void reanalyzeReferences()}>使用智能体重新核对</Button>
                     </AlertMessage>}
-                    {analysis?.state?.agentTargetClassifications && <div className="space-y-4" aria-label="逐方案智能体核对结果">
-                      <p className="text-sm text-muted-foreground">{analysis.state.agentTargetClassifications.evidenceOnly
-                        ? "按已提取的技术特征逐篇查证。方案归属待核对的部分，文献类型保留待复核。"
-                        : hasTargetAnalysisResults
-                        ? "各方案由智能体独立判断类别并复核。"
-                        : classifications.length > 0 ? `已保留 ${classifications.length} 篇候选文献。待确认方案归属后，才能生成逐方案分类结论。` : "待确认方案归属后，才能生成逐方案分类结论。"}</p>
-                      <ReportWarnings label="方案待核对项" messages={state?.agentTargetClassifications?.pendingParts.map(part => formatClassificationExplanation(part.reason))} />
-                      {applyTargetCategoryEdits(analysis.state.agentTargetClassifications, targetCategoryEditsSchema.parse(targetCategoryEdits))!.outputs.map((output: NonNullable<ReportWorkflowContext["agentTargetClassifications"]>["outputs"][number]) => {
-                        const rows = output.results.flatMap(result => { const item = classifications.find(item => item.patent.id === result.documentId); return item ? [{ patent: item.patent, classification: result.classification }] : []; });
-                        const Title = analysis.state?.agentTargetClassifications?.evidenceOnly ? "summary" : "h3";
+                    {state && classifications.length > 0 && (needsConfirmation || hasManualScopes) && (
+                      <ManualSchemeConfirmation state={state} targets={reviewTargets}
+                        open={confirmingScheme} setOpen={setConfirmingScheme}
+                        disabled={controlsDisabled || referencesChanged || manualScopes.length >= 16}
+                        onConfirm={scope => setManualScopes(current => [...current, scope])} />
+                    )}
+                    {reviewTargets && <div className="space-y-4" aria-label="逐方案文献比对结果">
+                      {applyTargetCategoryEdits(reviewTargets, targetCategoryEdits)!.outputs.map(output => {
+                        const rows = output.results.flatMap(result => {
+                          const item = classifications.find(item => item.patent.id === result.documentId);
+                          return item ? [{ patent: item.patent, classification: result.classification }] : [];
+                        });
+                        const Title = needsConfirmation && !output.manualScope ? "summary" : "h3";
                         const Section = Title === "summary" ? "details" : "section";
                         return <Section key={output.targetId} className="space-y-3 rounded-xl border p-4">
-                        <Title className={Title === "summary" ? "cursor-pointer font-semibold" : "font-semibold"}>{output.label}{output.partial ? "（仅明确部分）" : ""}</Title>
-                        <ClassificationTable items={rows} disabled={controlsDisabled} categoryDisabled={referencesChanged} onCategoryChange={(index, category) => {
-                          const documentId = rows[index]?.patent.id;
-                          if (documentId) setTargetCategoryEdits(edits => [...edits.filter(edit => edit.targetId !== output.targetId || edit.documentId !== documentId), { targetId: output.targetId, documentId, category }]);
-                        }} plan={analysis.state?.retrievalPlan} conversationId={activeConversationId || undefined} />
-                      </Section>; })}
+                          <Title className={Title === "summary" ? "cursor-pointer font-semibold" : "break-words font-semibold"}>
+                            {output.label}{output.partial ? "（仅明确部分）" : ""}
+                          </Title>
+                          {output.manualScope && <div className="flex flex-wrap items-start justify-between gap-2">
+                            <p className="min-w-0 flex-1 whitespace-pre-wrap text-sm leading-6 text-muted-foreground [overflow-wrap:anywhere]">
+                              人工确认 · {scopeText(output.manualScope)}
+                            </p>
+                            {manualScopes.some(scope => scope.targetId === output.targetId) &&
+                              <Button type="button" variant="ghost" size="sm" disabled={controlsDisabled || referencesChanged} onClick={() => {
+                                setManualScopes(current => current.filter(scope => scope.targetId !== output.targetId));
+                                setTargetCategoryEdits(edits => edits.filter(edit => edit.targetId !== output.targetId));
+                              }}>撤销方案</Button>}
+                          </div>}
+                          <ClassificationTable items={rows} disabled={controlsDisabled} categoryDisabled={referencesChanged}
+                            showEvidence={!!output.manualScope} onCategoryChange={(index, category) => {
+                              const documentId = rows[index]?.patent.id;
+                              if (documentId) setTargetCategoryEdits(edits => [...edits.filter(edit => edit.targetId !== output.targetId || edit.documentId !== documentId), { targetId: output.targetId, documentId, category }]);
+                            }} plan={state?.retrievalPlan} conversationId={activeConversationId || undefined} />
+                        </Section>;
+                      })}
                     </div>}
-                    {analysis?.state?.classificationV2 && <div className="space-y-4" aria-label="逐评价方案分类结果">
+                    {analysis?.state?.classificationV2 && !hasManualScopes && <div className="space-y-4" aria-label="逐评价方案分类结果">
                       <p className="text-sm text-muted-foreground">以下为按评价草案分别生成的候选分析，结论需结合原文证据和技术关系核实。</p>
                       {analysis.state.classificationV2.pendingParts?.map((part: { id: string; reason: string; featureIds: string[] }) => <AlertMessage key={part.id} tone="warning"><p>局部待核对：{formatClassificationExplanation(part.reason)}</p><p>{part.featureIds.map(id => analysis.state?.retrievalPlan?.targetStructure?.features.find((feature: { id: string; text: string }) => feature.id === id)?.text || id).join("；")}</p><p>请核对待确认的特征及其方案归属。</p></AlertMessage>)}
                       {analysis.state.classificationV2.outputs.map((output: { targetId: string; decisions: ClassificationDecisionV2[]; disclosureMatrix: Array<{ documentId: string; id: string; status: string; evidenceIds: string[] }>; sourceWarnings?: string[]; truncated: boolean }) => <section key={output.targetId} className="space-y-2 rounded-xl border p-4">
@@ -1542,24 +1587,25 @@ export function ReportWorkspace({
                         </div>)}
                       </section>)}
                     </div>}
-                    {classifications.length > 0 && (!hasTargetAnalysisResults || !!analysis?.state?.agentTargetClassifications?.evidenceOnly) && !analysis?.state?.classificationV2?.branchScopes && (
+                    {classifications.length > 0 && (!hasTargetAnalysisResults || needsConfirmation) && (!analysis?.state?.classificationV2?.branchScopes || !!hasManualScopes) && (
                       <ClassificationTable
                         items={classifications}
                         plan={analysis?.state?.retrievalPlan}
                         conversationId={activeConversationId}
-                        evidenceOnly={analysis?.state?.agentTargetClassifications?.evidenceOnly}
+                        evidenceOnly={needsConfirmation}
+                        onRequestScheme={needsConfirmation && manualScopes.length < 16 ? () => setConfirmingScheme(true) : undefined}
                         disabled={controlsDisabled}
-                        categoryDisabled={referencesChanged || !!analysis?.state?.classificationV2}
+                        categoryDisabled={referencesChanged}
                         onCategoryChange={(index, category) =>
                           setClassifications((items) =>
                             items.map((item, i) =>
                               i === index
                                 ? {
                                     ...item,
-                                    classification: {
-                                      ...item.classification,
+                                    classification: changeCategory(
+                                      state?.classifications?.find(row => row.patent.id === item.patent.id)?.classification ?? item.classification,
                                       category,
-                                    },
+                                    ),
                                   }
                                 : item,
                             ),
@@ -1572,8 +1618,9 @@ export function ReportWorkspace({
                         disabled={controlsDisabled || referencesChanged}
                         onClick={() =>
                           resume("classification-review", "approve", {
-                            classifications,
-                            targetCategoryEdits,
+                            classifications: needsConfirmation || hasTargetAnalysisResults ? [] : classifications.map(({ patent, classification }) =>
+                              ({ patent: { id: patent.id }, classification: { category: classification.category } })),
+                            targetCategoryEdits, manualScopes,
                           })
                         }
                       >

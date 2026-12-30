@@ -12,7 +12,7 @@ test("已有中文标注的缩写不重复提取",()=>{
   assert.equal(isSourceAbbreviation("ABC",source),false);
  assert.equal(isSourceAbbreviation("ABC","ABC模块采集温度"),true);
 });
-test("模型只有在结合上下文仍存在疑点时才能选取术语，含义保持空白",()=>{
+test("模型只选取仍有疑点的缩写，不能用疑点说明代替缺失的释义",()=>{
  const source="使用XYZ和ABC处理，其中ABC（电池均衡控制）用于采样。CNN提取图像特征。";
  const keywords=selectUnclearAbbreviations({keywords:[
   {term:"XYZ",needsExplanation:true,reason:"上下文未说明其具体含义"},

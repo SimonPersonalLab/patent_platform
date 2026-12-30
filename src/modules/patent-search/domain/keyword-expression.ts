@@ -1,8 +1,10 @@
 import { parsePatentFormula, type PatentFormulaNode } from "./formula";
 import {
+  buildIpcFormula,
   normalizeKeywordGroups,
   type KeywordRelationGroup,
 } from "./formula-builder";
+import { scopedTerm } from "./keyword-scopes";
 
 /** 关键词框只接受文本词项与布尔关系；分类号、申请人等仍使用各自筛选项。 */
 export function parseKeywordExpression(expression: string) {
@@ -37,6 +39,26 @@ export function parseKeywordExpression(expression: string) {
 
 export const hasKeywordOperators = (text: string) =>
   /\b(?:AND|OR|NOT)\b|[()"=]/i.test(text);
+
+/** 转为可限定字段的检索式，保留原有关键词框对否定词的标题及摘要范围。 */
+export function keywordFieldFormula(strategy: {
+  keywords: string[]; keywordGroups?: KeywordRelationGroup[]; keywordExpression?: string; ipcCodes: string[];
+}) {
+  function render(node: PatentFormulaNode, negative = false): string {
+    if (node.type === "term") return scopedTerm(node.value, negative ? ["TI", "AB"] : []);
+    if (node.type === "not") return "NOT " + render(node.child, !negative);
+    return "(" + render(node.left, negative) + (node.type === "and" ? " AND " : " OR ") + render(node.right, negative) + ")";
+  }
+  const text = strategy.keywordExpression
+    ? render(parseKeywordExpression(strategy.keywordExpression).tree)
+    : normalizeKeywordGroups(strategy.keywords, strategy.keywordGroups).map(group => {
+        const words = group.keywords.map(word => scopedTerm(word, []));
+        return words.length > 1 ? "(" + words.join(" OR ") + ")" : words[0];
+      }).join(" AND ");
+  if (!text) return "";
+  const ipc = buildIpcFormula(strategy.ipcCodes);
+  return ipc ? "(" + text + ") AND " + ipc : text;
+}
 
 /** PostgreSQL 降级也保留括号和 NOT 的原始层级，空字段不影响否定条件。 */
 export function compileKeywordExpressionSql(

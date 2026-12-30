@@ -5,18 +5,15 @@ import { PatentResultsLayout } from "@/modules/patents/components/patent-results
 import { PatentText } from "@/modules/patents/components/patent-text";
 import { PatentQuickAnalysis } from "@/modules/patents/components/patent-quick-analysis";
 import { formatPublicationNumber } from "@/modules/patents/domain/patent-number";
-import { ResultSourceLabels } from "@/modules/report/components/result-source-filter";
-import type { ResultSource } from "@/modules/report/domain/result-sources";
+import { PassageEvidence } from "@/modules/report/components/result-source-filter";
 
 interface PatentSearchResultsProps {
   results: PatentItem[];
-  sources?: ResultSource[];
   searchFormulaConversationId?: string | null;
 }
 
 export function PatentSearchResults({
   results,
-  sources,
   searchFormulaConversationId,
 }: PatentSearchResultsProps) {
   return (
@@ -42,7 +39,7 @@ export function PatentSearchResults({
                 <span className="font-semibold">摘要：</span>
                 <PatentText>{patent.abstract}</PatentText>
               </p>
-              {sources && <ResultSourceLabels sources={sources} ids={patent.retrievalRouteIds} />}
+              <PassageEvidence passage={patent.passage} />
             </div>
             <div className="flex shrink-0 flex-wrap gap-2"><PatentQuickAnalysis number={patent.publicationNumber} kind={patent.kind} title={patent.title} /><Button
               asChild

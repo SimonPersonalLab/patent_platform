@@ -1,6 +1,8 @@
+import { formulaModesSchema } from "../domain/formula-set";
 import { z } from "zod";
 import { targetStructureSchema } from "@/shared/contracts/target-structure";
 import { KEYWORD_INPUT_ROUTE_ID, MAX_FORMULA_KEYWORDS } from "../domain/formula-builder";
+import { textFieldCodes } from "../domain/keyword-scopes";
 
 const structureFields = targetStructureSchema.innerType().shape;
 const preparedSchemeReviewSchema = z.object({
@@ -39,6 +41,10 @@ const routeFields = (termLimit: number, groupLimit: number) => z.object({
   ]),
   label: z.string().min(1).max(200),
   keywords: z.array(z.string().min(1).max(100)).max(termLimit),
+  keywordScopes: z.array(z.object({
+    keyword: z.string().trim().min(1).max(100),
+    fields: z.array(z.enum(textFieldCodes)).min(1).max(4),
+  })).max(termLimit).optional(),
   concepts: z.array(technicalConceptSchema).max(16).optional(),
   initialRecommendation: z.object({
     items: z.array(z.object({
@@ -46,6 +52,7 @@ const routeFields = (termLimit: number, groupLimit: number) => z.object({
       evidence: z.object({
         code: z.string().max(30), score: z.number(), lexical: z.number(), similarity: z.number().optional(),
         support: z.number().optional(), sample: z.number().optional(), families: z.number().optional(),
+        semanticSample: z.number().optional(), objectMatch: z.boolean().optional(), methodMatch: z.boolean().optional(),
         parents: z.array(z.string().max(30)).max(2),
       }),
     })).max(5),
@@ -73,6 +80,17 @@ const routeFields = (termLimit: number, groupLimit: number) => z.object({
   formula: z.string().trim().max(2000).optional(),
   formulaMode: z.enum(["auto", "manual"]).optional(),
   /** 报告逐特征查询默认只用关键词；IPC候选仍独立保留。 */
+  ipcPolicy: z.enum(["prefer", "strict"]).optional(),
+  inactiveIpc: z.array(z.string().min(1).max(30)).max(10).optional(),
+  /** 按新增关键词保存未生效的候选。空列表也记录，避免重复推荐。 */
+  ipcSuggestions: z.array(z.object({
+    keyword: z.string().min(1).max(100),
+    codes: z.array(z.string().min(1).max(30)).max(5),
+    unverified: z.boolean().optional(),
+  })).max(termLimit).optional(),
+  searchModes: formulaModesSchema.optional(),
+  inactiveKeywords: z.array(z.string().min(1).max(100)).max(termLimit).optional(),
+  groupConnector: z.enum(["AND", "OR"]).optional(),
   searchMode: z.enum(["keywords", "keywords_ipc", "ipc"]).optional(),
   /** 暂时仅用分类号时保留人工调整过的关键词布尔逻辑，不参与当前检索。 */
   savedKeywordFormula: z.string().trim().max(2000).optional(),
@@ -83,9 +101,9 @@ const routeSchema = (termLimit: number, groupLimit: number) => {
   // 首次编辑前保留提取结果。历史记录和草稿恢复后仍可按特征重置，不参与实际查询。
   return fields.extend({
     initialTerms: fields.pick({
-      keywords: true, keywordGroups: true, keywordStatus: true, ipcCodes: true,
-      ipcCandidates: true, searchMode: true, formulaMode: true, formula: true,
-      savedKeywordFormula: true,
+      keywords: true, keywordGroups: true, keywordScopes: true, keywordStatus: true, ipcCodes: true,
+      ipcPolicy: true, inactiveIpc: true, ipcCandidates: true, searchMode: true, formulaMode: true, formula: true,
+      savedKeywordFormula: true, searchModes: true, inactiveKeywords: true, groupConnector: true,
     }).optional(),
   });
 };

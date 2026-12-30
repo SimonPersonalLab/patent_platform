@@ -1,3 +1,4 @@
+import type { TableEvidence } from "../../../domain/table-evidence";
 import { buildDisclosureSectionSuggestion } from "../section-optimization/service";
 
 type BackgroundInput = {
@@ -8,6 +9,7 @@ type BackgroundInput = {
   technicalSolution: string;
   backgroundFindings?: string;
   instruction?: string;
+  tables?: TableEvidence[];
 };
 
 export async function generateBackground(
@@ -24,6 +26,7 @@ export async function generateBackground(
       existingProblems: params.existingProblems,
     }),
     instruction: params.instruction,
+    tables: params.tables,
   });
 }
 

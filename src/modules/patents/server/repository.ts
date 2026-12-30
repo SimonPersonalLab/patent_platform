@@ -152,6 +152,7 @@ export async function getPatentComparisonMaterials(
   patentIds: string[],
   timeoutMs?: number,
   sections: ComparisonSection[] = ["claims", "description", "drawings"],
+  checkVersion = false,
 ): Promise<Map<string, PatentComparisonMaterial>> {
   const ids = [...new Set(patentIds.filter(Boolean))];
   const result = new Map<string, PatentComparisonMaterial>();
@@ -195,6 +196,7 @@ export async function getPatentComparisonMaterials(
       }
       return result;
     }
+    if (checkVersion && columnsResult.rows.some(row => row.column_name === "updated_at")) selected.push("p.updated_at");
     const rows = await client.query<Record<string, unknown>>(
       `SELECT p.id, ${selected.join(", ")} FROM cnipa.patent p WHERE p.id = ANY($1::uuid[])`,
       [ids],
@@ -205,6 +207,7 @@ export async function getPatentComparisonMaterials(
       );
       result.set(String(row.id), {
         id: String(row.id),
+        ...(row.updated_at instanceof Date ? { contentVersion: row.updated_at.toISOString() } : {}),
         claims: String(row.claims || "").trim(),
         description: String(row.description || "").trim(),
         drawings: String(row.drawings || "").trim(),

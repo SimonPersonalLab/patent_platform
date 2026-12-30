@@ -1,12 +1,18 @@
 "use client";
 
+import { initialExploration, scopeCodes } from "@/modules/patent-search/contracts/exploration";
+import { featureText, positiveText, retainedUnits, sharedSearch } from "@/modules/patent-search/domain/search-units";
+import { SearchInputs } from "./search-modes";
 import { AlertMessage } from "@/shared/ui/alert";
 import { useMemo, useRef, useState } from "react";
 import { AlignLeft, FileSearch, FileUp, ListTree, Loader2, Paperclip, RotateCcw, Tags, Trash2 } from "lucide-react";
 import { patentSearchStrategySchema, type SearchStrategy } from "@/modules/patent-search/contracts/agent";
 import { PatentFilterDialog } from "@/modules/patent-search/components/patent-search-filters";
 import { FormulaGroupEditor } from "@/modules/patent-search/components/formula-group-editor";
+import { FormulaFieldDialog } from "@/modules/patent-search/components/keyword-field-dialog";
 import { readFormulaGroups } from "@/modules/patent-search/domain/formula-groups";
+import { compactFeatureFormula, simplifyPatentFormula } from "@/modules/patent-search/domain/formula-simplifier";
+import { FormulaSimplificationPreview } from "@/modules/patent-search/components/formula-simplification-preview";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/tooltip";
 import { parsePatentNumber } from "@/modules/patents/domain/patent-number";
 import { Button } from "@/shared/ui/button";
@@ -126,13 +132,15 @@ export function newSearchDraft(formula = "", filters?: SearchStrategy): SearchSt
   // 检索式已经包含关键词和 IPC，重新提交时只需另带高级筛选字段。
   return {
     topic: "", formula, keywords: [], ipcCodes: [], keywordMatch: "all", searchScope: "all", limit: 50, explanation: "",
+    exploration: filters?.exploration,
+    formulaLabels: filters?.exploration?.retainFeatures || filters?.formulaLabels?.formula === formula ? filters?.formulaLabels : undefined,
     docNumber: filters?.docNumber, applicant: filters?.applicant, kind: filters?.kind,
     appDateFrom: filters?.appDateFrom, appDateTo: filters?.appDateTo,
     dateFrom: filters?.dateFrom, dateTo: filters?.dateTo, sortBy: filters?.sortBy ?? "relevance",
   };
 }
 
-export function PatentQueryForm({ draft, onChange, busy, onSubmit, onError, originalFormula, grouped: mode, onGrouped }: {
+export function PatentQueryForm({ draft, onChange, busy, onSubmit, onError, originalFormula, incoming, grouped: mode, onGrouped }: {
   grouped?: boolean;
   onGrouped?: (value: boolean) => void;
   draft: SearchStrategy;
@@ -141,76 +149,142 @@ export function PatentQueryForm({ draft, onChange, busy, onSubmit, onError, orig
   onSubmit: (strategy: SearchStrategy) => void;
   onError: (error: string) => void;
   originalFormula: string;
+  incoming?: boolean;
 }) {
+  const options = draft.exploration ?? { ...initialExploration(), mode: "hybrid" as const };
   const raw = draft.formula || "";
   const formula = raw.trim();
+  const activeLabels = useMemo(() => retainedUnits(formula, draft.formulaLabels, options.retainFeatures).length
+    ? draft.formulaLabels : undefined, [formula, draft.formulaLabels, options.retainFeatures]);
+  const fromFeatures = activeLabels?.formula === formula;
   const filters = describeSearchFilters(draft);
   const hasFilter = filters.length > 0;
   if (draft.sortBy !== "relevance") filters.push(draft.sortBy === "pub_date_desc" ? "公开日从新到旧" : "公开日从早到晚");
   const number = parsePatentNumber(formula)?.normalized;
+  const hasScope = options.ipcPolicy === "strict" && scopeCodes(options.ipc).length > 0;
+  const exact = !!(number || draft.docNumber);
+  const text = activeLabels ? featureText(activeLabels, options.semanticText) : options.semanticText.trim();
+  const ready = exact || !!(formula || text || hasFilter || hasScope);
+  // 文本显示简式，分组编辑仍按原特征拆分，避免化简合并同义组或提取公因子后丢失边界。
+  const branches = fromFeatures && draft.formulaLabels!.features.length > 1
+    ? draft.formulaLabels!.features.map(item => "(" + item.formula + ")") : undefined;
+  const groupText = branches?.join(" " + draft.formulaLabels?.connector + " ") ?? raw;
   const parsedFormula = useMemo(() => {
     if (!formula || number) return null;
-    try { return { groups: readFormulaGroups(raw) }; }
+    try {
+      const simplified = simplifyPatentFormula(formula);
+      try { return { groups: readFormulaGroups(groupText), simplified }; }
+      catch { return { groups: readFormulaGroups(raw), simplified, fallback: true }; }
+    }
     catch (cause) { return { error: cause instanceof Error ? cause.message : "请检查检索式" }; }
-  }, [raw, formula, number]);
+  }, [raw, formula, number, groupText]);
   const [localMode, setLocalMode] = useState<boolean>();
-  const grouped = (onGrouped ? mode : localMode) ?? (raw === originalFormula && (parsedFormula?.groups?.rows.length || 0) > 1);
+  const grouped = (onGrouped ? mode : localMode) ?? (!fromFeatures && raw === originalFormula && (parsedFormula?.groups?.rows.length || 0) > 1);
   const setGrouped = onGrouped ?? setLocalMode;
   const [showIssue, setShowIssue] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const focusText = () => requestAnimationFrame(() => input.current?.focus());
+  const generated = useRef<Pick<SearchStrategy, "formulaLabels"> | null>(null);
   const setQuery = (value: string) => {
-    onChange({ ...draft, formula: value });
+    if (draft.formulaLabels && raw === originalFormula) {
+      generated.current = { formulaLabels: draft.formulaLabels };
+    }
+    if (draft.formulaLabels && branches) {
+      const connector = (["AND", "OR"] as const).find(op => branches.join(" " + op + " ") === value);
+      if (connector) {
+        const formula = compactFeatureFormula(value);
+        onChange({ ...draft, formula, formulaLabels: { ...draft.formulaLabels, formula, connector }, exploration: { ...options, retainFeatures: false } });
+        setShowIssue(false);
+        onError("");
+        return;
+      }
+    }
+    const restore = value === originalFormula && generated.current?.formulaLabels?.formula === value ? generated.current : null;
+    // 恢复原检索式时只恢复表达式与分组，保留同一特征上单独编辑的向量文字。
+    const original = restore?.formulaLabels;
+    const labels = original && draft.formulaLabels ? {
+      ...original,
+      features: original.features.map((feature, i) => {
+        const current = draft.formulaLabels?.features[i];
+        return current && current.featureId === feature.featureId && current.label === feature.label
+          ? { ...feature, vectorText: current.vectorText } : feature;
+      }),
+    } : original ?? draft.formulaLabels;
+    onChange({ ...draft, formula: value, formulaLabels: labels, exploration: { ...options,
+      retainFeatures: labels ? labels.formula !== value.trim() : undefined,
+      semanticText: labels ? featureText(labels, options.semanticText) : options.semanticText,
+    } });
     setShowIssue(false);
     onError("");
   };
   const submit = () => {
     if (number && draft.docNumber && draft.docNumber !== number)
       return onError("主输入框和高级筛选的公开号不一致，请保留一个号码");
-    const parsed = patentSearchStrategySchema.safeParse({
-      ...draft, formula: number ? undefined : formula || undefined, docNumber: number || draft.docNumber,
-      topic: (formula || draft.docNumber || draft.applicant || "按条件检索专利").slice(0, 300),
-    });
+    const labels = exact ? undefined : activeLabels;
+    const generated = labels?.formula === formula && labels?.features.some(feature => feature.formulaSet);
+    const expression = number ? undefined : generated ? formula : parsedFormula?.simplified || formula || undefined;
+    // 带入的特征被清空时，不再从下方检索式反推语义描述。
+    const hasSemantic = !!text || (!labels && !!expression && !!positiveText(expression));
+    const mode = exact || !hasSemantic ? "formula" : expression ? "hybrid" : "semantic";
+    const parsed = patentSearchStrategySchema.safeParse(sharedSearch({
+      ...draft, exploration: { ...options, mode,
+        semanticText: exact ? "" : text, retainFeatures: labels ? labels.formula !== expression : undefined,
+        solutionText: undefined, includeSolution: undefined },
+      formulaLabels: labels, formula: expression, docNumber: number || draft.docNumber,
+      topic: (formula || draft.docNumber || draft.applicant || options.ipc || text || "按条件检索专利").slice(0, 300),
+    }));
     if (!parsed.success) return onError(parsed.error.issues.map(issue => issue.message).join("。"));
     onSubmit(parsed.data);
   };
   return (
-    <section className="@container/search-workbench space-y-5" aria-labelledby="patent-query-title">
+    <section className="@container/search-workbench flex flex-1 flex-col gap-5" aria-labelledby="patent-query-title">
       <div className="space-y-2">
         <h2 id="patent-query-title" tabIndex={-1} className="text-2xl font-semibold tracking-tight outline-none sm:text-3xl">专利检索</h2>
-        <p className="text-sm leading-6 text-muted-foreground">按关键词、检索式或公开号查询专利，查看摘要和原文。</p>
+
         <ReportLoading />
       </div>
+      <SearchInputs exact={exact}
+        onVectors={formulaLabels => {
+          onChange({ ...draft, formulaLabels, exploration: { ...options, semanticText: featureText(formulaLabels) } });
+          onError("");
+        }}
+        onDetach={() => onChange({ ...draft, formulaLabels: undefined,
+          exploration: { ...options, retainFeatures: undefined, semanticText: "", solutionText: undefined, includeSolution: undefined } })}
+        value={options} labels={activeLabels} formula={raw} disabled={busy}
+        onChange={exploration => { onChange({ ...draft, exploration }); onError(""); }} />
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-          <label id="manual-query-label" className="font-medium" htmlFor={grouped ? undefined : "manual-query"}>关键词、检索式或公开号</label>
-          <div role="group" aria-label="检索式编辑方式" className="inline-flex items-center gap-1 rounded-lg bg-muted p-1 @max-md/search-workbench:[&_button]:px-2 @max-md/search-workbench:[&_svg]:hidden @max-[18rem]/search-workbench:w-full @max-[18rem]/search-workbench:[&_button]:flex-1 @max-[18rem]/search-workbench:[&_button]:justify-center">
-            <button type="button" aria-pressed={!grouped} aria-label="文本编辑" disabled={busy}
-              className="inline-flex min-h-8 items-center gap-1.5 rounded-md px-3 text-sm text-muted-foreground hover:text-primary disabled:opacity-50 aria-pressed:bg-card aria-pressed:font-medium aria-pressed:text-primary"
-              onClick={() => { setGrouped(false); setShowIssue(false); focusText(); }}>
-              <AlignLeft className="size-4" aria-hidden /><span>文本<span className="@min-[18rem]/search-workbench:@max-md/search-workbench:hidden">编辑</span></span>
-            </button>
-            <button type="button" aria-pressed={grouped} aria-label="分组编辑" disabled={busy || !parsedFormula} title="按组调整逻辑关系"
-              className="inline-flex min-h-8 items-center gap-1.5 rounded-md px-3 text-sm text-muted-foreground hover:text-primary disabled:opacity-50 aria-pressed:bg-card aria-pressed:font-medium aria-pressed:text-primary"
-              onClick={() => {
-                if (!parsedFormula?.groups) { setShowIssue(true); focusText(); return; }
-                setGrouped(true);
-                onError("");
-              }}>
-              <ListTree className="size-4" aria-hidden /><span>分组<span className="@min-[18rem]/search-workbench:@max-md/search-workbench:hidden">编辑</span></span>
-            </button>
+          <label id="manual-query-label" className="font-medium" htmlFor={grouped ? undefined : "manual-query"}>检索式简化式</label>
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+            <FormulaFieldDialog formula={number ? "" : formula} onChange={setQuery} disabled={busy} />
+            <div role="group" aria-label="检索式编辑方式" className="inline-flex items-center gap-1 rounded-lg bg-muted p-1 @max-md/search-workbench:[&_button]:px-2 @max-md/search-workbench:[&_svg]:hidden @max-[18rem]/search-workbench:w-full @max-[18rem]/search-workbench:[&_button]:flex-1 @max-[18rem]/search-workbench:[&_button]:justify-center">
+              <button type="button" aria-pressed={!grouped} aria-label="文本编辑" disabled={busy}
+                className="inline-flex min-h-8 items-center gap-1.5 rounded-md px-3 text-sm text-muted-foreground hover:text-primary disabled:opacity-50 aria-pressed:bg-card aria-pressed:font-medium aria-pressed:text-primary"
+                onClick={() => { setGrouped(false); setShowIssue(false); focusText(); }}>
+                <AlignLeft className="size-4" aria-hidden /><span>文本<span className="@min-[18rem]/search-workbench:@max-md/search-workbench:hidden">编辑</span></span>
+              </button>
+              <button type="button" aria-pressed={grouped} aria-label="分组编辑" disabled={busy || !parsedFormula} title="按组调整逻辑关系"
+                className="inline-flex min-h-8 items-center gap-1.5 rounded-md px-3 text-sm text-muted-foreground hover:text-primary disabled:opacity-50 aria-pressed:bg-card aria-pressed:font-medium aria-pressed:text-primary"
+                onClick={() => {
+                  if (!parsedFormula?.groups) { setShowIssue(true); focusText(); return; }
+                  setGrouped(true);
+                  onError("");
+                }}>
+                <ListTree className="size-4" aria-hidden /><span>分组<span className="@min-[18rem]/search-workbench:@max-md/search-workbench:hidden">编辑</span></span>
+              </button>
+            </div>
           </div>
         </div>
         <div className="input-surface min-w-0 rounded-2xl border border-input bg-card px-3 sm:px-5">
-          {parsedFormula?.groups && <FormulaGroupEditor formula={raw} groups={parsedFormula.groups} onChange={setQuery} visible={grouped} disabled={busy} />}
+          {parsedFormula?.groups && <FormulaGroupEditor formula={parsedFormula.fallback ? raw : groupText} groups={parsedFormula.groups} onChange={setQuery} visible={grouped} disabled={busy} />}
           {(!grouped || !parsedFormula?.groups) && (
-            <Textarea ref={input} id="manual-query" rows={3} value={raw} disabled={busy}
+            <Textarea ref={input} aria-label={incoming ? "完整检索式" : undefined} id="manual-query" rows={3} value={raw} disabled={busy}
               placeholder={'例如 电池液冷、CN212485369U 或 ("电池" OR "电芯") AND "液冷"'}
               aria-invalid={showIssue && !!parsedFormula?.error}
               aria-describedby={showIssue ? "manual-query-issue" : undefined}
               onChange={event => setQuery(event.target.value)}
               onKeyDown={event => {
-                if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && !event.nativeEvent.isComposing && (formula || hasFilter)) {
+                if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && !event.nativeEvent.isComposing && ready) {
                   event.preventDefault();
                   submit();
                 }
@@ -218,41 +292,43 @@ export function PatentQueryForm({ draft, onChange, busy, onSubmit, onError, orig
               className="block min-h-32 max-h-80 min-w-0 resize-y rounded-none border-0 bg-transparent px-0 py-4 leading-7 shadow-none focus-visible:ring-0 md:text-base dark:bg-transparent" />
           )}
           {showIssue && parsedFormula?.error && <AlertMessage id="manual-query-issue" tone="error" className="mb-3">{parsedFormula.error}。请在文本编辑中修正后再分组。</AlertMessage>}
-          {!!filters.length && <ul className="flex flex-wrap gap-2 pb-3 text-sm" aria-label="当前筛选条件">
-            {filters.map(item => <li key={item} className="max-w-full rounded-md bg-muted px-3 py-1.5 break-words">{item}</li>)}
-          </ul>}
-          <div role="group" aria-label="检索操作"
-            className="grid grid-cols-[auto_1fr_auto] items-center gap-2 border-t py-3 @max-xs/search-workbench:gap-x-1">
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button type="button" variant="ghost" size="icon" aria-label="清空条件"
-                  className="-ml-1 size-10 text-muted-foreground sm:-ml-2.5 hover:text-destructive" disabled={busy || (!raw && !filters.length)}
-                  onClick={() => {
-                    onChange(newSearchDraft());
-                    onError("");
-                    setGrouped(false);
-                    setShowIssue(false);
-                    focusText();
-                  }}>
-                  <Trash2 aria-hidden />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>清空检索内容和筛选条件</TooltipContent>
-            </Tooltip>
-            {originalFormula && originalFormula !== formula && (
-              <Button type="button" size="sm" variant="ghost" className="justify-self-start text-primary @max-[31rem]/search-workbench:col-span-full @max-[31rem]/search-workbench:row-start-1" disabled={busy}
-                onClick={() => { setGrouped(false); setQuery(originalFormula); focusText(); }}>
-                <RotateCcw />使用生成的检索式
-              </Button>
-            )}
-            <div className="col-start-3 flex items-center gap-2 [&>button]:h-10 @max-xs/search-workbench:gap-1 @max-xs/search-workbench:[&>button]:px-2 @max-[18rem]/search-workbench:[&>button[aria-haspopup=dialog]>svg]:hidden">
-              <PatentFilterDialog idPrefix="manual-report" strategy={draft} disabled={busy}
-                onChange={changes => { onChange({ ...draft, ...changes }); onError(""); }} />
-              <Button type="button" size="lg" className="rounded-lg" disabled={busy || !(formula || hasFilter)} onClick={submit}>
-                {busy && <Loader2 className="animate-spin @max-xs/search-workbench:hidden" />}{busy ? "正在检索…" : "检索专利"}
-              </Button>
-            </div>
-          </div>
+          {!fromFeatures && <FormulaSimplificationPreview original={formula} simplified={parsedFormula?.simplified} />}
+        </div>
+      </div>
+      {!!filters.length && <ul className="flex flex-wrap gap-2 text-sm" aria-label="当前筛选条件">
+        {filters.map(item => <li key={item} className="max-w-full rounded-md bg-muted px-3 py-1.5 break-words">{item}</li>)}
+      </ul>}
+      <div role="group" aria-label="检索操作"
+        className="mt-auto grid grid-cols-[auto_1fr_auto] items-center gap-2 border-t pt-4 @max-xs/search-workbench:gap-x-1">
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button type="button" variant="ghost" size="icon" aria-label="清空条件"
+              className="-ml-1 size-10 text-muted-foreground sm:-ml-2.5 hover:text-destructive" disabled={busy || (!draft.formula && !filters.length && !options.semanticText && !options.ipc)}
+              onClick={() => {
+                if (raw === originalFormula && activeLabels) generated.current = { formulaLabels: activeLabels };
+                onChange(newSearchDraft());
+                onError("");
+                setGrouped(false);
+                setShowIssue(false);
+                focusText();
+              }}>
+              <Trash2 aria-hidden />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>清空检索内容和筛选条件</TooltipContent>
+        </Tooltip>
+        {originalFormula && originalFormula !== formula && (
+          <Button type="button" size="sm" variant="ghost" className="justify-self-start text-primary @max-[31rem]/search-workbench:col-span-full @max-[31rem]/search-workbench:row-start-1" disabled={busy}
+            onClick={() => { setGrouped(false); setQuery(originalFormula); focusText(); }}>
+            <RotateCcw />使用生成的检索式
+          </Button>
+        )}
+        <div className="col-start-3 flex items-center gap-2 [&>button]:h-10 @max-xs/search-workbench:gap-1 @max-xs/search-workbench:[&>button]:px-2 @max-[18rem]/search-workbench:[&>button[aria-haspopup=dialog]>svg]:hidden">
+          <PatentFilterDialog idPrefix="manual-report" strategy={draft} disabled={busy}
+            onChange={changes => { onChange({ ...draft, ...changes }); onError(""); }} />
+          <Button type="button" size="lg" className="rounded-lg" disabled={busy || !ready} onClick={submit}>
+            {busy && <Loader2 className="animate-spin @max-xs/search-workbench:hidden" />}{busy ? "正在检索…" : "检索专利"}
+          </Button>
         </div>
       </div>
     </section>

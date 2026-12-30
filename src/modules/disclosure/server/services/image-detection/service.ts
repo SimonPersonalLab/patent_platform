@@ -1,5 +1,7 @@
 import { createVisionModel } from "@/infrastructure/ai/task-model";
-import { visionModelTimeoutMs } from "@/infrastructure/ai/runtime-config";
+import { figureContext } from "@/modules/disclosure/server/services/image-detection/context";
+import { prepareFigure } from "@/modules/disclosure/server/services/image-detection/prepare";
+import { figureTimeoutMs } from "@/infrastructure/ai/runtime-config";
 import { runImageDetection } from "@/modules/disclosure/server/services/image-detection/attempt";
 import {
   imageDetectionFeedback,
@@ -46,6 +48,10 @@ reason、review.summary和review.issues直接展示给用户，只描述观察�
 
 type ImageDetectionInput = {
   imageUrl: string;
+  original?: { base64: string; mime: string };
+  truncated?: boolean;
+  figureNumber?: number;
+  stats?: { queueMs: number; attempts: number; retryReason?: string };
   caption?: string;
   technicalSolution?: string;
 };
@@ -87,8 +93,8 @@ const createImageDetectionChain = (timeout: number) => RunnableSequence.from([
               input.caption !== undefined ||
               input.technicalSolution !== undefined,
             caption: input.caption || "",
-            technicalSolution: (input.technicalSolution || "").slice(0, 16000),
-            truncated: (input.technicalSolution || "").length > 16000,
+            technicalSolution: input.technicalSolution || "",
+            truncated: !!input.truncated,
           }),
         },
         { type: "image_url", image_url: { url: input.imageUrl } },
@@ -99,21 +105,31 @@ const createImageDetectionChain = (timeout: number) => RunnableSequence.from([
   new JsonOutputParser<Record<string, unknown>>(),
 ]);
 
-const initialTimeout = visionModelTimeoutMs();
+const initialTimeout = figureTimeoutMs();
 const imageDetectionChain = createImageDetectionChain(initialTimeout);
 
 /** 同一响应包含格式和图文核验。保留有效的格式结果，不因缺少核验字段重复提交。 */
 export async function detectImageProperties(params: ImageDetectionInput) {
-  const { format, result } = await runImageDetection(async (signal, timeout, retry) => {
+  const prepared = params.original && await prepareFigure(Buffer.from(params.original.base64, "base64"), params.original.mime);
+  const first = prepared ? await prepared.encode(false) : params.imageUrl;
+  const { format, result, context, truncated } = await runImageDetection(async (signal, timeout, retry, compact) => {
     const chain = timeout === initialTimeout ? imageDetectionChain : createImageDetectionChain(timeout);
-    const result = await chain.invoke({ ...params, retry }, { signal });
+    const context = figureContext(params.technicalSolution || "", {
+      caption: params.caption || "", sourceFigureNumber: params.figureNumber,
+    }, compact ? 4000 : 16000);
+    const truncated = !!params.truncated || context.truncated;
+    const imageUrl = compact && prepared ? await prepared.encode(true) : first;
+    const result = await chain.invoke({
+      caption: params.caption, technicalSolution: params.technicalSolution === undefined ? undefined : context.text,
+      imageUrl, truncated, retry,
+    }, { signal });
     const format = parseImageDetectionResult({
       ...result,
       // 新检测未返回类型时提示复核，不能把未分类的彩色流程图误当工程结构图。
       imageType: result?.imageType ?? "unknown",
     });
-    return { format, result };
-  });
+    return { format, result, context, truncated };
+  }, { canReduce: !!prepared, stats: params.stats });
   if (params.caption === undefined && params.technicalSolution === undefined)
     return { ...format, review: undefined };
   const parsed = visionReviewSchema.safeParse(result?.review);
@@ -141,7 +157,7 @@ export async function detectImageProperties(params: ImageDetectionInput) {
           ...issue,
           quote: issue.quote && (
             groundedQuote(params.caption || "", issue.quote) ||
-            groundedQuote((params.technicalSolution || "").slice(0, 16000), issue.quote)
+            groundedQuote(context.text, issue.quote)
           ) ? issue.quote : undefined,
         }),
         "请核对图中标号、图注和正文说明，必要时人工复核。",
@@ -152,15 +168,16 @@ export async function detectImageProperties(params: ImageDetectionInput) {
   if (!params.caption?.trim()) incomplete.push("尚未提供附图说明。");
   if (!params.technicalSolution?.trim())
     incomplete.push("尚未提供技术方案。");
-  if ((params.technicalSolution || "").length > 16000)
+  if (prepared?.warning) incomplete.push(prepared.warning);
+  if (truncated)
     incomplete.push("技术方案已截取，仅核验已提供片段，未核验全文。");
-  if (incomplete.length && review.status === "passed")
+  if (incomplete.length && review.status !== "failed")
     return {
       ...format,
       review: {
         ...review,
         status: "warning" as const,
-        summary: "图文核验范围受限，需补充材料或人工复核。",
+        summary: review.status === "passed" ? "图文核验范围受限，需补充材料或人工复核。" : review.summary,
         issues: [...incomplete, ...review.issues].slice(0, 20),
       },
     };

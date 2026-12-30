@@ -1,6 +1,7 @@
 import type { ReportWorkflowContext } from "../contracts";
 import { formatPatentPublicationNumber, getReportComparisonSummary } from "./comparison-summary";
 import { getReportComparisonRows } from "./report-comparison-rows";
+import { classificationReason } from "./manual-target-categories";
 
 /** 不改写技术事实，只统一分段并去除模型重复生成的收尾结论。 */
 export function formatConclusionBody(body: string) {
@@ -43,7 +44,7 @@ export function buildReportConclusionInput(state: ReportWorkflowContext) {
   const documents = getReportComparisonRows(state);
   const counts = { X: new Set<string>(), Y: new Set<string>(), A: new Set<string>(), REVIEW_REQUIRED: new Set<string>() };
   const retained = new Set<string>();
-  const keyPatentAnalysis = documents.map(({ patent, classification, scopeLabel }, index) => {
+  const keyPatentAnalysis = documents.map(({ patent, classification, scopeLabel, scopeDescription }, index) => {
     const publicationNumber = formatPatentPublicationNumber(patent);
     const documentKey = publicationNumber === "公开号未提供" ? patent.id : publicationNumber.toUpperCase();
     retained.add(documentKey);
@@ -52,13 +53,14 @@ export function buildReportConclusionInput(state: ReportWorkflowContext) {
     return JSON.stringify({
       reference: `对比文件${index + 1}`, publicationNumber, title: patent.title,
       scope: scopeLabel,
+      scopeDescription,
       category: classification.category === "REVIEW_REQUIRED" ? "待复核" : classification.category,
       similarities: summary.similarities,
       ...(classification.category === "X" ? {} : { differences: summary.differences }),
-      classificationReason: classification.conclusion,
+      classificationReason: classificationReason(classification),
       featureEvidence: classification.featureMappings || [],
-      combinationDocumentIds: classification.metrics?.combinationDocumentIds || [],
-      motivationReason: classification.metrics?.motivationReason || "未提供有效结合启示",
+      combinationDocumentIds: classification.category === "Y" ? classification.metrics?.combinationDocumentIds || [] : [],
+      motivationReason: classification.category === "Y" && classification.metrics?.motivationReason || "未提供有效结合启示",
     });
   }).join("\n");
   return {

@@ -21,6 +21,7 @@ test('技术背景优化不再附带独立问题检测',()=>{
  const fs=require('fs');const adapter=fs.readFileSync('src/modules/disclosure/server/service-adapter.ts','utf8');
  assert.doesNotMatch(adapter,/detectBackgroundProblems/);
  const ui=fs.readFileSync('src/modules/disclosure/components/disclosure-guided-workspace.tsx','utf8');
- assert.match(ui,/sections\.techBackground\.trim\(\) \? "AI 优化"/);
+ assert.match(ui,/currentChapter = step === 1 \? "techBackground"/);
+ assert.match(ui,/sections\[currentChapter\]\.trim\(\) \? "AI 优化"/);
  assert.doesNotMatch(ui,/技术背景问题检测（提示仅供参考）/);
 });

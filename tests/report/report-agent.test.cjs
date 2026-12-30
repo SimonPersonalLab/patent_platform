@@ -548,6 +548,20 @@ test("检索后等待明确勾选，按所选范围比对，重试保留选篇",
   const confirm = selectedPatentIds => step.execute({ inputData: context, resumeData: { decision: "approve", data: { selectedPatentIds } }, suspend: unexpectedSuspend });
   const result = await confirm(["D2"]);
   assert.deepEqual(result.selectedPatentIds, ["D2"]);
+  const prior = { ...context, manualSearch: { formula: "冷却" }, retrievalPlan: { features: [] },
+    disclosure: { technicalSolution: "原始交底书中的冷却方案", keyTechnicalFeatures: ["旧特征"] },
+    targetClaimsText: "旧权利要求", preliminaryClassification: {}, previousClassifications: [] };
+  const submitSolution = technicalSolution => step.execute({ inputData: prior, suspend: unexpectedSuspend,
+    resumeData: { decision: "approve", data: { selectedPatentIds: ["D2"], technicalSolution } } });
+  const unchanged = await submitSolution(undefined);
+  assert.equal(unchanged.retrievalPlan, prior.retrievalPlan);
+  const replacement = "根据电池模组的温度变化调节各并联支路中的冷却液流量。";
+  const changed = await submitSolution(replacement);
+  assert.deepEqual(changed.selectedPatentIds, ["D2"]);
+  assert.equal(changed.disclosure.technicalSolution, replacement);
+  assert.deepEqual(changed.disclosure.keyTechnicalFeatures, []);
+  for (const key of ["retrievalPlan", "targetClaimsText", "candidateScreening", "preliminaryClassification", "previousClassifications"])
+    assert.equal(changed[key], undefined);
   for (const ids of [undefined, [], ["D2", "D2"], ["other"]]) await assert.rejects(confirm(ids));
   const reanalysis = await step.execute({ inputData: { ...result, returnTo: "classification-review" }, suspend: unexpectedSuspend });
   assert.deepEqual(reanalysis.selectedPatentIds, ["D2"]);
@@ -675,6 +689,17 @@ test("检索后等待明确勾选，按所选范围比对，重试保留选篇",
       decision: "approve", data: { classifications: [{ ...checked.classifications[0], classification: { category: "X" } }] },
     } });
     assert.equal(approved.classifications, checked.classifications);
+    const confirmedScope = await review.execute({ inputData: checked, resumeData: {
+      decision: "approve", data: {
+        manualScopes: [{ targetId: "manual:1", label: "电容方案", description: "", features: ["储能模块采用电容器件。"], partIds: ["CLAIM-SCOPE"] }],
+        targetCategoryEdits: [{ targetId: "manual:1", documentId: "D1", category: "X" }],
+      },
+    } });
+    assert.equal(confirmedScope.agentTargetClassifications.evidenceOnly, undefined);
+    assert.deepEqual(confirmedScope.agentTargetClassifications.outputs[0].results.map(row => row.classification.category),
+      ["X", "REVIEW_REQUIRED"]);
+    assert.equal(confirmedScope.agentTargetClassifications.outputs[0].results[0].classification.featureMappings[0].referenceDisclosure,
+      "EXPLICIT：来源原文");
     const mixed = await classify.execute({ inputData: { ...routingInput, retrievalPlan: unresolved,
       targetClaimsText: "1. 一种温度反馈控制器，根据实测温度调节充电电流。\n2. 根据权利要求1至3任一项所述的控制器，还包括负载采样电路。",
     } });
@@ -703,8 +728,9 @@ test("检索后等待明确勾选，按所选范围比对，重试保留选篇",
     } });
     assert.equal(queries.length, 1);
     assert.equal(queries[0].formula, formula);
-    assert.equal(queries[0].keywords, undefined);
-    assert.equal(queries[0].ipcCodes, undefined);
+    assert.deepEqual(queries[0].keywords, []);
+    assert.deepEqual(queries[0].ipcCodes, []);
+    assert.equal(result.manualSearch.exploration.mode, "hybrid");
     assert.equal(result.retrievalRounds.length, 1);
     assert.equal(result.searchResult.total, 0, "零命中不触发多路或宽松检索");
   } finally { patentService.searchPatents = originalSearch; }

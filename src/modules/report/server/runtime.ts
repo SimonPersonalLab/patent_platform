@@ -8,6 +8,7 @@ import { assertOperationActive, onOperationCancel, operationSignal, OperationCan
 import type { ParsedDisclosure } from "@/modules/disclosure/server/services/disclosure-parse/service";
 import { buildRetrievalPlan } from "@/modules/patent-search/server/services/retrieval-plan/service";
 import { buildPatentSearchFormula } from "@/modules/patent-search/domain/formula-builder";
+import { simplifyPatentFormula } from "@/modules/patent-search/domain/formula-simplifier";
 import { searchStrategyFieldsSchema, searchStrategySchema } from "../../patent-search/contracts/agent";
 import type { SearchFormulaWorkflowOutput } from "../../patent-search/contracts/search-formula";
 import { mastra } from "../../../bootstrap/mastra";
@@ -260,6 +261,7 @@ export async function startReportWorkflow(input: {
     } : {}),
     ...(input.manualSearch ? {
       manualSearch: input.manualSearch,
+      retrievalPlan: input.initialRetrievalPlan,
       ...(input.keywordPlan ? { keywordPlan: input.keywordPlan } : { returnTo: "document-selection" }),
       generatedFormula: input.manualSearch.formula || "",
     } : {}),
@@ -267,7 +269,9 @@ export async function startReportWorkflow(input: {
       ? {
           strategy,
           ipcDescriptions: input.initialStrategy.ipcDescriptions,
-          generatedFormula: input.initialRetrievalPlan?.mode === "feature-semantic" ? input.initialRetrievalPlan.routes.filter(route => route.formula).map(route => `(${route.formula})`).join(" OR ") : buildPatentSearchFormula(
+          generatedFormula: input.initialRetrievalPlan?.mode === "feature-semantic" ? simplifyPatentFormula(
+            input.initialRetrievalPlan.routes.filter(route => route.formula).map(route => `(${route.formula})`).join(" OR "),
+          ) : buildPatentSearchFormula(
             strategy.keywords,
             strategy.ipcCodes,
             input.initialStrategy.keywordGroups,

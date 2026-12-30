@@ -3,13 +3,16 @@
 import { AlertMessage } from "@/shared/ui/alert";
 import { useState } from "react";
 import type { RetrievalPlan } from "@/modules/patent-search/contracts/retrieval";
+import type { FormulaLabels } from "@/modules/patent-search/contracts/agent";
+import { featureResultSources, formulaLabels } from "../domain/result-sources";
 import { validateWorkbenchFormula } from "@/modules/patent-search/domain/formula";
+import { simplifyPatentFormula } from "@/modules/patent-search/domain/formula-simplifier";
 import { Button } from "@/shared/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/shared/ui/dialog";
 import { queryFeatures } from "../domain/feature-query-scope";
 import { buildFeatureTree } from "../domain/feature-tree";
-import { singleRouteCombinations, suggestFeatureCombinations } from "../domain/feature-combinations";
-import { featurePlanFormula, reportFeatureFormula } from "../domain/report-keyword-formula";
+import { singleRouteCombinations } from "../domain/feature-combinations";
+import { originalPlanFormula, reportFeatureFormula } from "../domain/report-keyword-formula";
 import { isFeatureRouteReady } from "./report-feature-search-editor";
 
 function formulaOptions(plan: RetrievalPlan | null, formula: string) {
@@ -23,12 +26,13 @@ function formulaOptions(plan: RetrievalPlan | null, formula: string) {
   }));
 }
 
-export function ReportFormulaPicker({ plan, formula, disabled, onConfirm, newTab = false }: {
+export function ReportFormulaPicker({ plan, formula, disabled, onConfirm, newTab = false, triggerLabel }: {
   plan: RetrievalPlan | null;
   formula: string;
   disabled: boolean;
   newTab?: boolean;
-  onConfirm: (formula: string) => void;
+  triggerLabel?: string;
+  onConfirm: (formula: string, labels?: FormulaLabels) => void;
 }) {
   const [selected, setSelected] = useState<string[] | null>(null);
   const [connector, setConnector] = useState<"OR" | "AND">("OR");
@@ -38,10 +42,10 @@ export function ReportFormulaPicker({ plan, formula, disabled, onConfirm, newTab
   const options = single?.options ?? routes;
   const available = options.filter(option => option.formula).map(option => option.id);
   const chosen = available.filter(id => selected?.includes(id));
-  const suggestions = single?.suggestions ?? (selected && plan ? suggestFeatureCombinations(plan, options) : []);
-  const combined = !chosen.length ? "" : single ? single.combine(chosen, connector) : plan
-    ? featurePlanFormula({ routes: plan.routes.filter(route => chosen.includes(route.id)) }, connector)
+  const original = !chosen.length ? "" : single ? single.combine(chosen, connector) : plan
+    ? originalPlanFormula({ routes: plan.routes.filter(route => chosen.includes(route.id)) }, connector)
     : formula;
+  const combined = simplifyPatentFormula(original);
   let issue = "";
   if (combined) {
     try { validateWorkbenchFormula(combined); }
@@ -54,8 +58,8 @@ export function ReportFormulaPicker({ plan, formula, disabled, onConfirm, newTab
       setSelected(open ? available : null);
     }}>
       <DialogTrigger asChild>
-        <Button type="button" disabled={disabled || !available.length} variant={newTab ? "outline" : "default"}>
-          {newTab ? "组合检索式并应用" : "生成检索式"}
+        <Button type="button" disabled={disabled || !available.length} variant={newTab || triggerLabel ? "outline" : "default"}>
+          {triggerLabel || (newTab ? "组合检索式并应用" : "生成检索式")}
         </Button>
       </DialogTrigger>
       <DialogContent className="flex max-h-[85dvh] min-w-0 flex-col gap-4 overflow-y-auto p-5 sm:max-w-2xl sm:p-6"
@@ -65,27 +69,8 @@ export function ReportFormulaPicker({ plan, formula, disabled, onConfirm, newTab
         }}>
         <DialogHeader className="pr-6 text-left">
           <DialogTitle>选择检索式</DialogTitle>
-          <DialogDescription>{newTab ? "确认后在新标签页打开专利检索，可继续修改检索条件。" : "确认后将所选检索式带入专利检索，可继续修改检索条件。"}</DialogDescription>
+          <DialogDescription>{newTab ? "确认后在新标签页打开专利检索，按特征对应的 IPC 范围检索。" : "OR 逐特征检索，AND 组合检索。两路检索均遵守各特征的 IPC 范围。"}</DialogDescription>
         </DialogHeader>
-        {suggestions.length > 0 && (
-          <div role="group" aria-label="推荐组合" className="space-y-2">
-            <p className="text-sm font-medium">推荐组合</p>
-            <p className="text-xs leading-5 text-muted-foreground">{single
-              ? "按词组选择检索范围，保留组内同义词和已启用的 IPC。"
-              : "点击组合可同时检索两项或三项特征。可继续勾选或修改连接方式。"}</p>
-            <div className="flex flex-wrap gap-2">
-              {suggestions.map(({ ids, label, reason }) => {
-                const active = connector === "AND" && chosen.length === ids.length && ids.every(id => chosen.includes(id));
-                return <Button key={JSON.stringify(ids)} type="button" size="sm" title={reason} aria-pressed={active}
-                  className="h-auto min-h-8 max-w-full whitespace-normal text-xs [overflow-wrap:anywhere]"
-                  variant={active ? "default" : "outline"}
-                  onClick={() => { setSelected(ids); setConnector("AND"); }}>
-                  {label}
-                </Button>;
-              })}
-            </div>
-          </div>
-        )}
         <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
           <div className="flex items-center gap-3">
             {available.length > 1 && <Button type="button" size="sm" variant="outline"
@@ -119,12 +104,19 @@ export function ReportFormulaPicker({ plan, formula, disabled, onConfirm, newTab
             </label>
           ))}
         </div>
-        {available.length > 1 && (
+        {(available.length > 1 || combined !== original) && (
           <div className="min-w-0 space-y-1 text-sm">
-            <p className="font-medium">组合预览</p>
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <p className="font-medium">组合预览</p>
+              {combined !== original && <span className="text-xs text-primary">已自动化简</span>}
+            </div>
             <div aria-label="组合预览" className="max-h-28 overflow-auto rounded-md bg-muted px-3 py-2 font-mono text-xs leading-5 [overflow-wrap:anywhere]">
               {combined || "请至少选择一条检索式"}
             </div>
+            {combined !== original && <details className="text-xs leading-5 text-muted-foreground">
+              <summary className="w-fit cursor-pointer hover:text-primary">查看化简前的检索式</summary>
+              <p className="mt-1 max-h-24 overflow-auto font-mono [overflow-wrap:anywhere]">{original}</p>
+            </details>}
           </div>
         )}
         {issue && <AlertMessage tone="error">{issue}，请减少勾选项或修改检索式。</AlertMessage>}
@@ -132,7 +124,9 @@ export function ReportFormulaPicker({ plan, formula, disabled, onConfirm, newTab
           <DialogClose asChild><Button type="button" variant="outline">取消</Button></DialogClose>
           <Button type="button" disabled={disabled || !combined || !!issue} onClick={() => {
             setSelected(null);
-            onConfirm(combined);
+            const sources = plan ? featureResultSources(single ? { ...plan, routes: [single.selection(chosen, connector)] } : plan)
+              .filter(source => single || chosen.includes(source.id)) : [];
+            onConfirm(combined, formulaLabels(combined, sources, connector));
           }}>确认</Button>
         </DialogFooter>
       </DialogContent>

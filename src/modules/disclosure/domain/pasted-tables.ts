@@ -1,3 +1,5 @@
+import { updateSuggestionsAfterEdit } from "./dependencies";
+import { solutionTableIds } from "./solution-findings";
 import type { ClipboardRows, DisclosureCommand, DisclosureState, DisclosureTable } from "../contracts";
 import { isPastedTableSource, tableMarker } from "./disclosure-tables";
 
@@ -35,13 +37,18 @@ export function pastedTable(id: string, rows: ClipboardRows): DisclosureTable {
 /** 只修改当前章节的附表，不用表格内容替换正文或重置写作步骤。 */
 export function updatePastedTables(state: DisclosureState, command: DisclosureCommand) {
   const section = command.section!;
+  if (section === "technicalSolution" && state.problemDetection)
+    state.problemDetection.tableIds ??= solutionTableIds(state);
   if (command.action === "paste-table") {
     const table = pastedTable(command.operationId, command.tableRows!);
+    if (command.tableQualification) table.qualification = command.tableQualification;
+    const sourceImage = state.images.find(image => image.id === command.imageId);
+    if (command.imageId && !sourceImage) throw new TableInputError("原图片已移除，请刷新后重试。");
     const sourceId = "pasted-table:" + table.id;
     if (state.sources.some(source => source.tables?.some(item => item.id === table.id)))
       throw new TableInputError("表格已存在，请刷新查看。");
     if (state.sources.length >= 150) throw new TableInputError("材料数量已达上限，请先移除不需要的表格。");
-    state.sources.push({ id: sourceId, label: "粘贴的表格", text: tableMarker(table.id), tables: [table] });
+    state.sources.push({ id: sourceId, label: sourceImage ? "已核对的图片表格：" + sourceImage.name : "粘贴的表格", text: tableMarker(table.id), tables: [table] });
     (state.tablePlacements ??= []).push({ section, sourceId, tableId: table.id });
   } else if (command.action === "remove-table") {
     const placement = state.tablePlacements?.find(item =>
@@ -50,8 +57,6 @@ export function updatePastedTables(state: DisclosureState, command: DisclosureCo
     state.tablePlacements = state.tablePlacements?.filter(item => item !== placement);
     state.sources = state.sources.filter(source => source.id !== placement.sourceId);
   }
-  if (section === "technicalSolution") {
-    state.problemDetection = undefined;
-    state.issues = state.issues.filter(issue => !issue.message.startsWith("方案问题检测："));
-  }
+  // 表格发生变化后，旧建议的依据可能已失效。
+  updateSuggestionsAfterEdit(state, section);
 }

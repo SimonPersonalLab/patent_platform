@@ -60,6 +60,9 @@ function setup(t) {
   const mocked = t.mock.method(Module, "_load", function (name, ...args) {
     return mocks[name] ?? load.call(this, name, ...args);
   });
+  // 每个用例重新绑定当前的请求和历史记录。
+  delete require.cache[require.resolve("../../app/api/patent/search-formula-history/route.ts")];
+  delete require.cache[require.resolve("../../src/modules/patent-search/components/search-formula-workflow.tsx")];
   const { POST: post } = require("../../app/api/patent/search-formula-history/route.ts");
   const { SearchFormulaWorkflow } = require("../../src/modules/patent-search/components/search-formula-workflow.tsx");
   mocked.mock.restore();
@@ -107,6 +110,25 @@ function setup(t) {
   }
   return { render, search, saved, reopen, requests, settle, post };
 }
+
+test("旧版固定候选按精确来源筛选，清除后恢复多来源和全部候选，全程不请求新检索", async t => {
+  const { render, reopen, requests, saved, settle } = setup(t);
+  const candidates = [{ ...hit, retrievalRouteIds: ["route-F1", "route-F3"] },
+    { ...hit, id: "second", retrievalRouteIds: ["route-F3"] }];
+  await reopen({ ...history, results: candidates, total: 2, offset: 0, featureSearch: { ...history.featureSearch, candidates } });
+  render().filter.onChange({ routeId: "route-F1" });
+  await settle();
+  assert.equal(render().results.length, 1);
+  assert.deepEqual(saved.at(-1).featureSearch.resultFilter, { routeId: "route-F1" });
+  assert.equal(saved.at(-1).total, 1);
+  assert.equal(saved.at(-1).confirmed, false);
+  await reopen();
+  render().filter.onChange({});
+  await settle();
+  assert.deepEqual(render().results, candidates);
+  assert.equal(saved.at(-1).total, 2);
+  assert.equal(requests.length, 0);
+});
 
 test("独立检索式按来源重新检索全库，游标、筛选和命中来源随同一页保存和恢复", async t => {
   const { render, search, saved, reopen, requests, settle, post } = setup(t);
@@ -159,7 +181,7 @@ test("独立检索式按来源重新检索全库，游标、筛选和命中来�
 
   // 老版固定候选列表沿用本地翻页，重新执行时不能携带它的游标或旧候选。
   await reopen({ ...history, featureSearch: { ...history.featureSearch, candidates: [hit] } });
-  assert.equal(render().filter, undefined);
+  assert.equal(render().filter.disabled, true);
   const before = requests.length;
   render().click("上一页");
   await settle();

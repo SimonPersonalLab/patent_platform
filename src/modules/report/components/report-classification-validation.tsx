@@ -4,7 +4,7 @@ import { useId, useRef, useState, type ReactNode } from "react";
 import { Info } from "lucide-react";
 import { useIsMobile } from "@/shared/hooks/use-mobile";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/shared/ui/hover-card";
-import type { DocumentClassificationResult } from "../contracts/classification";
+import type { ReviewedClassification } from "../contracts/classification";
 import { formatClassificationExplanation } from "../domain/classification-display";
 import { formatFeatureReferences } from "../domain/feature-tree";
 import type { RetrievalPlan } from "@/modules/patent-search/contracts/retrieval";
@@ -18,7 +18,7 @@ const reviewIssueLabels: Record<string, string> = {
 };
 
 type ValidationProps = {
-  result: Pick<DocumentClassificationResult, "category" | "candidateCategory" | "judgmentPath" | "ruleValidation"> & Partial<Pick<DocumentClassificationResult, "conclusion" | "reviewNote" | "riskFlags" | "decisionAudit">>;
+  result: Pick<ReviewedClassification, "category" | "candidateCategory" | "judgmentPath" | "ruleValidation" | "manualReview"> & Partial<Pick<ReviewedClassification, "conclusion" | "reviewNote" | "riskFlags" | "decisionAudit">>;
   displayIds?: Map<string, string>;
   plan?: RetrievalPlan;
 };
@@ -63,10 +63,16 @@ export function ReportClassificationValidation(props: ValidationProps) {
   return explanation && <div className="mt-2 space-y-1 text-xs leading-5 text-muted-foreground [overflow-wrap:anywhere]">{explanation}</div>;
 }
 
-export function ClassificationTypeLabel({ title, disabled, ...props }: ValidationProps & { title: string; disabled?: boolean }) {
-  const explanation = renderExplanation(props, true);
+export function ClassificationTypeLabel({ title, disabled, scopeConfirmed, ...props }: ValidationProps & { title: string; disabled?: boolean; scopeConfirmed?: boolean }) {
+  const manual = props.result.manualReview;
+  const explanation = renderExplanation(manual
+    ? { ...props, result: { ...props.result, category: manual.originalCategory } } : props, true);
   return explanation
-    ? <ClassificationHelp title={title} disabled={disabled}>{explanation}</ClassificationHelp>
+    ? <ClassificationHelp title={title} disabled={disabled}>
+        {manual ? <p className="font-medium">原始判断依据，报告采用人工选择的类型。</p>
+          : scopeConfirmed && <p className="font-medium">方案已确认，请选择类型。以下为原始判断依据。</p>}
+        {explanation}
+      </ClassificationHelp>
     : <span className="mb-1 block text-xs text-muted-foreground">修改类型</span>;
 }
 

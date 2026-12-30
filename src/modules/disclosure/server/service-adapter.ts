@@ -9,6 +9,10 @@ import { organizeDisclosureMaterials } from "@/modules/disclosure/server/service
 import { generateKeywordsExplanation } from "@/modules/disclosure/server/services/explanation-of-keywords/service";
 import { detectImageProperties } from "@/modules/disclosure/server/services/image-detection/service";
 import { ImageDetectionError, withImageDetectionBudget } from "@/modules/disclosure/server/services/image-detection/attempt";
+import { figureConcurrency } from "@/infrastructure/ai/runtime-config";
+import { figureInput, reusableFigure } from "./services/image-detection/context";
+import { reportFigure } from "./services/image-detection/progress";
+import { FigureInputError } from "./services/image-detection/prepare";
 import { imageSize } from "./images";
 import { imageFormatSchema, passesImageFormat } from "../domain/image-format-policy";
 import { z } from "zod";
@@ -28,10 +32,11 @@ import {
 import { getUserChapter, applyExtractedUserChapters } from "../domain/chapter-policy";
 import { sectionLabels } from "../contracts";
 import { mapWithConcurrency } from "./concurrency";
-import { isSourceAbbreviation, commonAbbreviations, hasChineseAnnotation } from "../domain/abbreviation";
+import { isSourceAbbreviation } from "../domain/abbreviation";
 import { isSourceTechnicalTerm } from "../domain/technical-terms";
 import { assertOperationActive } from "@/infrastructure/operations/cancellation";
 import { checkDocumentLogic } from "./services/document-logic/service";
+import { chapterTables, sectionEvidence, reviewBatches, tableContext, TableCoverageError } from "../domain/table-evidence";
 import { sectionWithTables } from "../domain/disclosure-tables";
 import { hasSummaryPoints } from "../domain/optimized-text-format";
 import { hasMeaningfulChapterOptimization, hasMeaningfulOptimization, optimizationNotNeeded } from "../domain/optimization-value";
@@ -122,47 +127,65 @@ export async function runDisclosureFeature(
   if (feature === "images") {
     const imageId = input.command.action === "check-images" ? input.command.imageId : undefined;
     const images = imageId ? state.images.filter(image => image.id === imageId) : state.images;
+    const started = Date.now();
+    let reused = 0;
     next.imageChecks = await withImageDetectionBudget(() => mapWithConcurrency(
       images,
-      2,
+      figureConcurrency(),
       async (image) => {
         assertOperationActive();
+        const { context, checkKey, number } = figureInput(state, image);
+        const stats: NonNullable<typeof image.checkStats> = { attempts: 0, queueMs: Date.now() - started, elapsedMs: 0 };
+        type Check = NonNullable<ModelResult["imageChecks"]>[number];
+        const finish = async (result: Check) => {
+          stats.elapsedMs = Date.now() - started;
+          const check = { ...result, checkKey, checkStats: stats };
+          await reportFigure({ ...image, ...check }, check.detection === "failed" || check.review?.status === "failed" ? "failed" : "done");
+          return check;
+        };
         const asset = input.imageAssets?.find((item) => item.id === image.id);
         const failed = (reason: string) => ({
           id: image.id, detection: "failed" as const, reason,
           review: { status: "failed" as const, summary: reason, detectedLabels: [], issues: [] },
         });
-        if (!asset) return failed("图片原文件缺失，请重新上传。");
+        if (!imageId && reusableFigure(image, checkKey)) {
+          reused++;
+          await reportFigure(image, "reused");
+          return image;
+        }
+        if (!asset) return finish(failed("图片原文件缺失，请重新上传。"));
+        await reportFigure(image, "running");
         try {
           imageSize(Buffer.from(asset.base64, "base64"));
         } catch {
-          return failed("图片格式或尺寸无效，请重新上传不超过 4000 万像素的 PNG 或 JPEG 图片。");
+          return finish(failed("图片格式或尺寸无效，请重新上传不超过 4000 万像素的 PNG 或 JPEG 图片。"));
         }
         let combined;
         try {
           combined = await detectImageProperties({
-            imageUrl: `data:${asset.mime};base64,${asset.base64}`,
+            imageUrl: "", original: asset, stats, figureNumber: number, truncated: context.truncated,
             caption: image.caption,
-            technicalSolution: state.sections.technicalSolution,
+            technicalSolution: context.text,
           });
         } catch (error) {
           assertOperationActive();
-          return failed(error instanceof ImageDetectionError ? error.message : "图片检测未完成，原图已保留，请稍后重试。");
+          return finish(failed(error instanceof ImageDetectionError || error instanceof FigureInputError ? error.message : "图片检测未完成，原图已保留，请稍后重试。"));
         }
         const format = imageFormatSchema.safeParse(combined);
         const review = imageReviewSchema.safeParse(combined?.review);
-        return {
+        return finish({
           id: image.id,
           detection: !format.success ? "failed" as const : passesImageFormat(format.data) ? "passed" as const : "warning" as const,
           reason: format.success ? format.data.reason.slice(0, 2000) : "图片格式检测未完成，请重试。",
           imageType: format.data?.imageType,
           review: review.success ? review.data : failed("图文核验未完成，请重试。").review,
-        };
+        });
       },
     ));
     if (input.command.action === "check-images") {
       const failed = next.imageChecks.filter(item => item.detection === "failed" || item.review?.status === "failed").length;
       next.reply = failed ? `有 ${failed} 张图片未完成检测，请查看对应图片的提示并重试。` : "附图检测已完成，请查看各图片的检测结果。";
+      if (reused) next.reply += `其中 ${reused} 张沿用上次结果。`;
     }
     return next;
   }
@@ -186,20 +209,25 @@ export async function runDisclosureFeature(
             ...(explicit ? { includeTechnicalTerms: true } : {}),
           }),
         );
-      const existing = (state.keywords || []).filter(item => explicit || item.definition.trim() || (!commonAbbreviations.has(item.term.toUpperCase()) && !hasChineseAnnotation(item.term, source)));
+      // 已有行可能是工程师手动添加的，空白释义也保留。只为本轮新增的术语预填。
+      const existing = state.keywords ?? [];
       const seen = new Set(existing.map((item) => item.term.trim().toUpperCase()));
-      const added = output.keywords.flatMap(({ term }) => {
+      const added = output.keywords.flatMap(({ term, explanation }) => {
         term = term.trim();
         if (seen.has(term.toUpperCase())) return [];
         if (!isSourceAbbreviation(term, source) && !(explicit && isSourceTechnicalTerm(term, source))) return [];
         seen.add(term.toUpperCase());
-        return [{ term, definition: "" }];
+        const definition = explanation?.trim() ?? "";
+        return [{ term, definition: definition.length <= 3000 ? definition : "" }];
       });
       next.keywords = keywordDefinitionsSchema.parse([...existing, ...added].slice(0, 30));
       if (explicit) {
-        const count = next.keywords.length - existing.length;
-        next.reply = count ? `新增 ${count} 个术语，请核对并填写释义。` : "未找到新的技术术语或需要解释的英文缩写，可手动添加。";
-        if (count < added.length) next.reply += "术语已达 30 个上限，其他候选未加入。";
+        const inserted = next.keywords.slice(existing.length);
+        const missing = inserted.filter(item => !item.definition).length;
+        next.reply = inserted.length
+          ? `新增 ${inserted.length} 个术语，` + (missing ? `其中 ${missing} 个需补充释义。` : "已填入参考释义，请核对。")
+          : "未找到新的技术术语或需要解释的英文缩写，可手动添加。";
+        if (inserted.length < added.length) next.reply += "术语已达 30 个上限，其他候选未加入。";
       }
     } catch {
       assertOperationActive();
@@ -317,12 +345,14 @@ export async function runDisclosureFeature(
         input.command.action === "revise"
           ? input.command.message
           : "修复上下文逻辑，改写明显的口语表达，并用已有材料补足本章的必要内容。";
+      const tables = chapterTables(state, section);
       const { content, reviewedImprovement, ...details } =
         feature === "background"
           ? await generateBackground({
               inventionName,
               technicalField,
               existingProblems: userDraft,
+              tables,
               userDraft,
               technicalSolution: solution,
               instruction,
@@ -333,6 +363,7 @@ export async function runDisclosureFeature(
                 : generateProtectionPoints
             )({
               technicalBackground: background,
+              tables,
               beneficialEffects: contentFor(state, next, "beneficialEffects"),
               technicalSolution: solution,
               userDraft,
@@ -373,6 +404,7 @@ export async function runDisclosureFeature(
               content: state.sections.technicalSolution || solution,
             },
           ];
+      const tableData = tableContext(sectionEvidence(state, ["technicalSolution"]));
       const blockResults = await mapWithConcurrency(
         currentBlocks,
         2,
@@ -383,6 +415,7 @@ export async function runDisclosureFeature(
           try {
             const content = await optimizeProposalText({
               text: item.content,
+              tableData,
               optimizationType: "standard",
               previousText: currentBlocks.slice(0, index).findLast(({ content }) => content.trim())?.content.slice(-1600),
               followingText: currentBlocks.slice(index + 1).find(({ content }) => content.trim())?.content.slice(0, 1600),
@@ -418,31 +451,69 @@ export async function runDisclosureFeature(
         (patch) => patch.section === "technicalSolution",
       )!.solutionBlocks = optimizedBlocks;
       next.reply = "已整理原文表述和上下文衔接，请审阅后采用。";
-    } catch {
-      addFailure(next, "technicalSolution", "语言和格式优化工具");
+    } catch (error) {
+      if (error instanceof TableCoverageError)
+        next.issues.push({section:"technicalSolution",severity:"warning",message:"语言优化未完成。" + error.message});
+      else addFailure(next, "technicalSolution", "语言和格式优化工具");
       next.reply =
         "本次语言和格式优化暂未通过，用户原文已保留，没有自动补写或修改核心方案。";
     }
   } else if (feature === "problems") {
     try {
       if (input.command.action === "check" && state.writingStep === 4) {
-        const issues = await checkDocumentLogic({
-          ...state.sections,
-          techBackground: sectionWithTables(state, "techBackground"),
-          technicalSolution: sectionWithTables(state, "technicalSolution"),
-          beneficialEffects: sectionWithTables(state, "beneficialEffects"),
-          protectionPoints: sectionWithTables(state, "protectionPoints"),
+        const fields = ["techBackground", "technicalSolution", "beneficialEffects", "protectionPoints"] as const;
+        const packets = reviewBatches(state, [...fields]);
+        const reviews = await mapWithConcurrency(packets, 2, packet => {
+          const sections = { ...state.sections };
+          for (const section of fields) {
+            const data = packet[section];
+            if (data) sections[section] = [sections[section], data].join("\n");
+          }
+          return checkDocumentLogic(sections);
         });
+        const issues = [...new Map(reviews.flat().map(item => [item.message, item])).values()].slice(0, 30);
         next.issues.push(...issues);
         next.reply = issues.length ? "章节逻辑核查完成，请查看提示。" : "章节逻辑核查完成，未发现明确的章节冲突。";
         return next;
       }
-      const review = await analyzeDisclosureProblems({ technicalSolution: sectionWithTables(state, "technicalSolution") || solution });
-      addProblemIssues(next, review.text);
-      next.figureRequirements = review.figureRequirements;
+      const packets = reviewBatches(state, ["technicalSolution"]);
+      const body = state.sections.technicalSolution || solution;
+      const reviews = await mapWithConcurrency(packets, 2, async ({ technicalSolution }, index) => {
+        try {
+          return await analyzeDisclosureProblems({
+            technicalSolution: technicalSolution ? [body, technicalSolution].join("\n") : body,
+          });
+        } catch (error) {
+          assertOperationActive();
+          if (packets.length === 1) throw error;
+          next.issues.push({section:"technicalSolution",severity:"warning",
+            message:`问题检测工具暂未完成：附表第 ${index+1} / ${packets.length} 批未完成核查，请重试。`});
+          return undefined;
+        }
+      });
+      const requirements = new Map<string, NonNullable<ModelResult["figureRequirements"]>[number]>();
+      for (const review of reviews) {
+        if (!review) continue;
+        addProblemIssues(next, review.text);
+        for (const entry of review.figureRequirements || []) requirements.set(entry.type, entry);
+      }
+      next.issues = [...new Map(next.issues.map(item => [item.message,item])).values()];
+      if (reviews.some(review => review?.figureRequirements)) next.figureRequirements = [...requirements.values()];
+      if (reviews.some(review => !review)) {
+        next.reply = input.command.action === "optimize-solution"
+          ? "部分附表未完成核查，未更新上次检测结果。"
+          : "部分附表未完成核查，已保留成功批次的检测结果。";
+        next.issues = next.issues.slice(0,40);
+        return next;
+      }
       if (input.command.action === "check" || input.command.action === "check-solution")
         next.reply = "本轮检查已完成，请复核检查结果；用户技术方案未修改。";
     } catch (error) {
+      if (error instanceof TableCoverageError) {
+        next.issues.push({ section:"technicalSolution", severity:"warning", message:"问题检测工具暂未完成：" + error.message });
+        next.reply = error.message;
+        return next;
+      }
       recordProcessError('disclosure.solution_detection',error instanceof Error && error.cause ? error.cause:error);
       if (input.command.action === "check" && state.writingStep === 4) {
         next.issues.push({ section: "technicalSolution", severity: "warning", message: "章节逻辑核查：本次核查未完成，请稍后重试。" });

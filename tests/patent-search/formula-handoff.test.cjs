@@ -8,7 +8,6 @@ const { buildPatentSearchFormula } = require("../../src/modules/patent-search/do
 const { lexicalQuery, keywordFields } = require("../../src/modules/patent-search/domain/query.ts");
 const { compilePatentFormula } = require("../../src/modules/patent-search/domain/formula.ts");
 const { featurePlanFormula, reportFormulaQuery } = require("../../src/modules/report/domain/report-keyword-formula.ts");
-const { ReportSearchGuidance } = require("../../src/modules/report/components/report-search-guidance.tsx");
 const { ReportFeatureFormulaEditor } = require("../../src/modules/report/components/report-feature-formula-editor.tsx");
 
 const formula = '("电池" AND NOT "铅酸" AND H01M) OR ("电机" AND H02K)';
@@ -66,12 +65,8 @@ test("旧模板显式标题摘要、说明书与分类号的范围不会扩大",
   assert.deepEqual(lexicalQuery({ formula: '"电池"' }).multi_match.fields, ["title", "abstract"]);
 });
 
-test("报告内直接修改、核对检索式，不再跳出到独立检索工作台", () => {
+test("生成检索式时可直接修改，不跳转到独立检索工作台", () => {
   const editor = renderToStaticMarkup(createElement(ReportFeatureFormulaEditor, { formula, label: "F1" }));
   assert.doesNotMatch(editor, /应用到专利检索/);
   assert.match(editor, /修改/);
-  const report = renderToStaticMarkup(createElement(ReportSearchGuidance, { formula }));
-  assert.doesNotMatch(report, /应用到专利检索/);
-  assert.match(report, /检索式正文/);
-  assert.doesNotMatch(report, /复制完整检索式/);
 });

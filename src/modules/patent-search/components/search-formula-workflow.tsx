@@ -7,7 +7,8 @@ import { useEffect, useRef, useState } from "react";
 import { ReportFeatureSearchEditor, isFeatureSearchReady } from "@/modules/report/components/report-feature-search-editor";
 import { ReportFormulaPicker } from "@/modules/report/components/report-formula-picker";
 import { ResultSourceFilter } from "@/modules/report/components/result-source-filter";
-import { featureResultSources, filterResultSources, type ResultFilter } from "@/modules/report/domain/result-sources";
+import type { ExplorationSnapshot } from "../contracts/exploration";
+import { explorationSources, featureStrategy, featureResultSources, filteredFormula, filterResultSources, strategyPageSourceIds, strategyResultSources, type ResultFilter } from "@/modules/report/domain/result-sources";
 import { openFormulaInWorkbench } from "../client/formula-handoff";
 import { featurePlanFormula } from "@/modules/report/domain/report-keyword-formula";
 import type { RetrievalPlan } from "@/modules/patent-search/contracts/retrieval";
@@ -34,6 +35,8 @@ import { DisclosureInputMethod } from "@/modules/disclosure/components/disclosur
 import { ApplyFormulaButton } from "./apply-formula-button";
 import { FormulaProgress } from "./formula-progress";
 import { FormulaOperatorEditor } from "./formula-operator-editor";
+import { simplifyPatentFormula } from "../domain/formula-simplifier";
+import { FormulaSimplificationPreview } from "./formula-simplification-preview";
 import { cn } from "@/shared/utils";
 import { PatentSearchResults } from "@/modules/patent-search/components/patent-search-results";
 import type { PatentItem } from "@/modules/patents/domain/types";
@@ -61,11 +64,13 @@ type FormulaHistorySnapshot = {
   results: PatentItem[];
   confirmed: boolean;
   featureSearch?: FeatureSearchSnapshot;
+  exploration?: ExplorationSnapshot;
+  resultFilter?: ResultFilter;
   pageCursors?: Record<string, string>;
 };
 
 type FeatureContext = { disclosure: ParsedDisclosure; retrievalPlan: RetrievalPlan };
-type FeatureSearchSnapshot = FeatureContext & { candidates?: PatentItem[]; warnings: string[]; resultFilter?: ResultFilter };
+type FeatureSearchSnapshot = FeatureContext & { connector?: "OR" | "AND"; candidates?: PatentItem[]; warnings: string[]; resultFilter?: ResultFilter };
 
 function buildFormula(
   template: (typeof templates)[number]["id"],
@@ -132,8 +137,11 @@ export function SearchFormulaWorkflow({
   const [disclosureText, setDisclosureText] = useState("");
   const [featureContext, setFeatureContext] = useState<FeatureContext | null>(null);
   const [featureResult, setFeatureResult] = useState<FeatureSearchSnapshot | null>(null);
-  const resultSources = featureResult ? featureResultSources(featureResult.retrievalPlan) : [];
-  const resultFilter = featureResult?.resultFilter ?? {};
+  const [exploration, setExploration] = useState<ExplorationSnapshot>();
+  const [connector, setConnector] = useState<"OR" | "AND">("OR");
+  const resultsTop = useRef<HTMLDivElement>(null);
+  const [manualFilter, setManualFilter] = useState<ResultFilter>({});
+  const resultFilter = featureResult ? featureResult.resultFilter ?? {} : manualFilter;
   const [pageCursors, setPageCursors] = useState<Record<string, string>>({});
   const [isPreparingQueries, setIsPreparingQueries] = useState(false);
   const [fileName, setFileName] = useState(initialFileName || "尚未上传交底书");
@@ -151,6 +159,12 @@ export function SearchFormulaWorkflow({
   const [selectedTemplate, setSelectedTemplate] =
     useState<(typeof templates)[number]["id"]>("ipc-keywords");
   const [formula, setFormula] = useState("");
+  const simplified = simplifyPatentFormula(formula);
+  const resultSources = featureResult ? featureResultSources(featureResult.retrievalPlan)
+    : simplified ? strategyResultSources({ formula: simplified }) : [];
+  const filterSources = exploration ? explorationSources(featureResult
+    ? featureStrategy(featureResult.retrievalPlan, featureResult.connector, exploration.counts?.solution ? featureResult.disclosure.technicalSolution : undefined) : { formula: simplified },
+    ["ready", "empty"].includes(exploration.status)) : resultSources;
   const [searchTermsChanged, setSearchTermsChanged] = useState(false);
   const [searchResults, setSearchResults] = useState<PatentItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -176,6 +190,8 @@ export function SearchFormulaWorkflow({
     resultTotal = total,
     resultOffset = searchOffset,
     featureSearch = featureResult,
+    filter = manualFilter,
+    round = exploration,
     cursors = pageCursors,
   }: {
     nextConfirmed?: boolean;
@@ -183,6 +199,8 @@ export function SearchFormulaWorkflow({
     resultTotal?: number;
     resultOffset?: number;
     featureSearch?: FeatureSearchSnapshot | null;
+    filter?: ResultFilter;
+    round?: ExplorationSnapshot;
     cursors?: Record<string, string>;
   } = {}) => {
     const response = await operation.request("/api/patent/search-formula-history", {
@@ -190,10 +208,11 @@ export function SearchFormulaWorkflow({
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         id: savedConversationId || undefined,
-        fileName,
-        ...(featureSearch ? featureHistoryFields(featureSearch.retrievalPlan, ipcList)
-          : { ipcList, keywords, keywordGroups, selectedTemplate, formula }),
+        fileName, exploration: round,
+        ...(featureSearch ? featureHistoryFields(featureSearch.retrievalPlan, ipcList, featureSearch.connector)
+          : { ipcList, keywords, keywordGroups, selectedTemplate, formula: simplified }),
         featureSearch: featureSearch || undefined,
+        resultFilter: !featureSearch && (filter.routeId || filter.method || filter.layer) ? filter : undefined,
         pageCursors: cursors,
         total: resultTotal,
         offset: resultOffset,
@@ -229,7 +248,7 @@ export function SearchFormulaWorkflow({
           throw new Error("该检索式历史记录内容不可用");
         if (!active) return;
         const snapshot = data.searchResults;
-        const fields = snapshot.featureSearch ? featureHistoryFields(snapshot.featureSearch.retrievalPlan, snapshot.ipcList) : snapshot;
+        const fields = snapshot.featureSearch ? featureHistoryFields(snapshot.featureSearch.retrievalPlan, snapshot.ipcList, snapshot.featureSearch.connector) : snapshot;
         setFileName(snapshot.fileName);
         setIpcList(fields.ipcList);
         setKeywords(fields.keywords);
@@ -240,6 +259,9 @@ export function SearchFormulaWorkflow({
           disclosure: snapshot.featureSearch.disclosure, retrievalPlan: snapshot.featureSearch.retrievalPlan,
         } : null);
         setFeatureResult(snapshot.featureSearch || null);
+        setExploration(snapshot.exploration);
+        setConnector(snapshot.featureSearch?.connector ?? "OR");
+        setManualFilter(snapshot.resultFilter ?? {});
         setPageCursors(snapshot.featureSearch?.candidates ? {} : snapshot.pageCursors || {});
         setTotal(snapshot.total);
         setSearchOffset(snapshot.offset || 0);
@@ -366,8 +388,9 @@ export function SearchFormulaWorkflow({
     if (resultsBusy || !context) return;
     const { disclosure, retrievalPlan } = context;
     if (!isFeatureSearchReady(retrievalPlan)) return showError("请先返回上一步核对检索条件");
+    const unified = step !== 3 || !!exploration;
     const routeIds = filter.routeId || filter.featureId || filter.method
-      ? filterResultSources(featureResultSources(retrievalPlan), filter).map(source => source.id) : undefined;
+      ? filterResultSources(unified ? filterSources : featureResultSources(retrievalPlan), filter).map(source => source.id) : undefined;
     if (routeIds && !routeIds.length) return showError("所选来源不可用，请重新选择");
     // 游标只属于当前结果范围。切换筛选或重新运行时始终从第一页开始。
     const cursor = offset === 0 ? undefined : pageCursors[offset];
@@ -379,16 +402,19 @@ export function SearchFormulaWorkflow({
       const response = await operation.request("/api/agent/patent-search-strategy", {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-report-mode": "feature-semantic" },
-        body: JSON.stringify({ action: "search-formula-features", disclosure, retrievalPlan, routeIds, cursor }),
+        body: JSON.stringify({ action: "search-formula-features", disclosure, retrievalPlan, connector, unified,
+          routeIds: unified ? undefined : routeIds, routes: unified ? routeIds : undefined, layer: filter.layer,
+          roundId: step === 3 && exploration ? savedConversationId : undefined, cursor, offset }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "逐特征检索失败");
       const results: PatentItem[] = data.items.map((item: PatentSearchResult) => ({
         id: item.id, title: item.title, applicant: item.applicant,
         publicationNumber: formatPublicationNumber(item), kind: item.kind, publicationDate: item.pubDate, abstract: item.abstract,
-        retrievalRouteIds: item.retrievalRouteIds,
+        retrievalRouteIds: item.retrievalRouteIds, passage: item.passage,
       }));
-      const snapshot = { disclosure, retrievalPlan, resultFilter: filter, warnings: data.warnings || [] };
+      const snapshot = { disclosure, retrievalPlan, connector, resultFilter: filter, warnings: step === 3 && exploration ? featureResult?.warnings ?? [] : data.warnings || [] };
+      setExploration(data.exploration);
       const cursors = offset === 0 ? {} as Record<string, string> : { ...pageCursors };
       if (data.nextCursor) cursors[offset + SEARCH_PAGE_SIZE] = data.nextCursor;
       else delete cursors[offset + SEARCH_PAGE_SIZE];
@@ -400,7 +426,7 @@ export function SearchFormulaWorkflow({
       setConfirmed(false);
       setStep(3);
       try {
-        await saveSearchHistory({ nextConfirmed: false, featureSearch: snapshot, results, resultTotal: data.total, resultOffset: offset, cursors });
+        await saveSearchHistory({ nextConfirmed: false, featureSearch: snapshot, round: data.exploration, results, resultTotal: data.total, resultOffset: offset, cursors });
       } catch (cause) {
         if (!isOperationAbort(cause)) setError(`已取得检索结果，但历史记录未保存：${cause instanceof Error ? cause.message : "请重试保存"}`);
       }
@@ -412,10 +438,11 @@ export function SearchFormulaWorkflow({
     }
   };
   // 对已展示的结果保存确认状态时，避免后发的筛选或翻页请求被旧快照覆盖。
-  const saveVisiblePage = async (nextConfirmed: boolean, results = searchResults, resultOffset = searchOffset) => {
+  const saveVisiblePage = async (nextConfirmed: boolean, results = searchResults, resultOffset = searchOffset,
+    featureSearch = featureResult, resultTotal = total) => {
     setIsSavingPage(true);
     try {
-      await saveSearchHistory({ nextConfirmed, results, resultOffset });
+      await saveSearchHistory({ nextConfirmed, results, resultOffset, featureSearch, resultTotal });
       setConfirmed(nextConfirmed);
     } catch (cause) {
       showError(cause instanceof Error ? cause.message : "保存检索记录失败");
@@ -423,14 +450,26 @@ export function SearchFormulaWorkflow({
       setIsSavingPage(false);
     }
   };
-  const runSearch = async (offset = 0) => {
+  const runSearch = async (offset = 0, nextFilter?: ResultFilter) => {
+    const filter = nextFilter ?? (step === 3 ? resultFilter : {});
     if (featureResult?.candidates && step === 3) {
-      const results = featureResult.candidates.slice(offset, offset + SEARCH_PAGE_SIZE);
+      // 旧库的固定候选列表只能在快照内筛选，保留原始候选方便清除筛选。
+      const allowed = new Set(filterResultSources(resultSources, filter).map(source => source.id));
+      const candidates = filter.routeId || filter.featureId || filter.method
+        ? featureResult.candidates.flatMap(item => {
+          const ids = item.retrievalRouteIds?.filter(id => allowed.has(id));
+          return ids?.length ? [{ ...item, retrievalRouteIds: ids }] : [];
+        }) : featureResult.candidates;
+      const results = candidates.slice(offset, offset + SEARCH_PAGE_SIZE);
+      const snapshot = { ...featureResult, resultFilter: filter };
+      setFeatureResult(snapshot);
       setSearchResults(results);
+      setTotal(candidates.length);
       setSearchOffset(offset);
-      return saveVisiblePage(confirmed, results, offset);
+      return saveVisiblePage(!nextFilter && confirmed, results, offset, snapshot, candidates.length);
     }
-    if (featureContext) return runFeatureSearch(offset, step === 3 ? resultFilter : {});
+    if (featureContext) return runFeatureSearch(offset, filter);
+    const unified = step !== 3 || !!exploration;
     if (!formula.trim()) return showError("请先生成或填写检索式");
     setStep(3);
     const runningOperation = operation.begin();
@@ -442,7 +481,9 @@ export function SearchFormulaWorkflow({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          formula,
+          formula: unified ? simplified : filteredFormula(simplified, resultSources, filter),
+          unified, roundId: step === 3 && exploration ? savedConversationId : undefined, layer: filter.layer,
+          routes: unified && (filter.routeId || filter.method) ? filterResultSources(filterSources, filter).map(source => source.id) : undefined,
           limit: SEARCH_PAGE_SIZE,
           offset,
           browseAll: Boolean(offset === 0 || pageCursors[offset]),
@@ -459,8 +500,10 @@ export function SearchFormulaWorkflow({
           applicant: item.applicant,
           publicationNumber: formatPublicationNumber(item),
           kind: item.kind,
-          publicationDate: item.appDate,
+          publicationDate: item.pubDate || item.appDate,
           abstract: item.abstract,
+          passage: item.passage,
+          retrievalRouteIds: data.exploration ? item.retrievalRouteIds : strategyPageSourceIds(resultSources, filter, item),
         }),
       );
       const resultTotal = Number(data.total) || 0;
@@ -474,12 +517,15 @@ export function SearchFormulaWorkflow({
           : offset;
       await saveSearchHistory({
         nextConfirmed: false,
-        results: mappedResults,
+        results: mappedResults, round: data.exploration,
+        filter,
         resultTotal,
         resultOffset,
         cursors,
       });
+      setExploration(data.exploration);
       setSearchResults(mappedResults);
+      setManualFilter(filter);
       setTotal(resultTotal);
       setSearchOffset(resultOffset);
     } catch (caught) {
@@ -494,6 +540,17 @@ export function SearchFormulaWorkflow({
       operation.finish(runningOperation);
       setIsSearching(false);
     }
+  };
+
+  const sourceControls = {
+    sources: filterSources, snapshot: exploration, value: resultFilter,
+    disabled: resultsBusy || (!!featureResult?.candidates && !resultFilter.routeId && !resultFilter.featureId && !resultFilter.method
+      && !featureResult.candidates.some(item => item.retrievalRouteIds?.length)),
+    onChange: (next: ResultFilter) => {
+      resultsTop.current?.focus({ preventScroll: true });
+      resultsTop.current?.scrollIntoView({ block: "start" });
+      void runSearch(0, next);
+    },
   };
 
   return (
@@ -637,14 +694,20 @@ export function SearchFormulaWorkflow({
         {step === 2 && featureContext && (
           <section className="space-y-4 rounded-xl border bg-card p-6">
             <h2 className="text-xl font-semibold">确认检索条件</h2>
-            <p className="text-sm text-muted-foreground">逐条核对一级技术特征的关键词、分类号和检索式，确认后运行检索。</p>
             {isSearching && <AlertMessage loading>正在按已确认的检索条件查找专利，请稍候…</AlertMessage>}
             <ReportFeatureSearchEditor plan={featureContext.retrievalPlan} sourceText={(inputMode === "text" ? disclosureText : "") || featureContext.disclosure.sourceBlocks?.map(block => block.text).join("\n\n") || featureContext.disclosure.technicalSolution} onChange={updateFeaturePlan} disabled={isSearching} stage="queries" />
-            <div className="flex justify-end">
+            <div className="flex flex-wrap items-center justify-end gap-3">
+              {featureContext.retrievalPlan.routes.length > 1 && <label className="flex items-center gap-2 text-sm">
+                运行检索时
+                <select aria-label="技术特征连接方式" className="h-9 rounded-lg border bg-card px-2" value={connector}
+                  disabled={isSearching} onChange={e => setConnector(e.target.value === "AND" ? "AND" : "OR")}>
+                  <option value="OR">OR 逐特征检索</option><option value="AND">AND 组合检索</option>
+                </select>
+              </label>}
               <ReportFormulaPicker plan={featureContext.retrievalPlan} formula="" newTab
                 disabled={isSearching || featureContext.retrievalPlan.routes.some(route => route.formulaMode === "manual" && !route.formula)}
-                onConfirm={value => {
-                  try { openFormulaInWorkbench(value); }
+                onConfirm={(value, labels) => {
+                  try { openFormulaInWorkbench(value, labels, featureContext.disclosure.technicalSolution); }
                   catch (error) { showError(error instanceof Error ? error.message : "无法打开专利检索"); }
                 }} />
             </div>
@@ -664,11 +727,11 @@ export function SearchFormulaWorkflow({
                   {templates.map(template => <option key={template.id} value={template.id}
                     disabled={template.id !== "keywords-only" && !ipcList.length}>{template.name}</option>)}
                 </select>
-                <ApplyFormulaButton formula={formula} disabled={isSearching} />
+                <ApplyFormulaButton formula={simplified} disabled={isSearching} />
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => navigator.clipboard.writeText(formula)}
+                  onClick={() => navigator.clipboard.writeText(simplified)}
                   disabled={!formula}
                 >
                   <Copy className="mr-1 h-4 w-4" />
@@ -684,6 +747,7 @@ export function SearchFormulaWorkflow({
                 placeholder="选择模板后自动生成，也可直接编辑"
                 className="mt-3 min-h-36 font-mono text-sm"
               />
+              <FormulaSimplificationPreview original={formula} simplified={simplified} />
               <p className="mt-3 text-sm text-muted-foreground">
                 检索式可编辑；运行时会按标题、摘要及 IPC/CPC 字段查询专利库。
               </p>
@@ -701,7 +765,7 @@ export function SearchFormulaWorkflow({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-sm text-muted-foreground">当前检索式</p>
                 {featureResult && featureResult.retrievalPlan.routes.length > 1 && (
-                  <ApplyFormulaButton formula={featurePlanFormula(featureResult.retrievalPlan)} disabled={isSearching} combined />
+                  <ApplyFormulaButton formula={featurePlanFormula(featureResult.retrievalPlan, featureResult.connector)} connector={featureResult.connector} sources={resultSources} solution={featureResult.disclosure.technicalSolution} disabled={isSearching} combined />
                 )}
               </div>
               {featureResult ? (
@@ -709,22 +773,25 @@ export function SearchFormulaWorkflow({
                   {resultSources.map(source => (
                     <li key={source.id} className="flex flex-wrap items-center justify-between gap-2">
                       <span className="min-w-0 break-all font-mono">{source.label}：{source.formula}</span>
-                      <ApplyFormulaButton formula={source.formula} label={source.label} disabled={isSearching} />
+                      <ApplyFormulaButton formula={source.formula} sources={[source]} solution={featureResult.disclosure.technicalSolution} label={source.label} disabled={isSearching} />
                     </li>
                   ))}
                 </ul>
               ) : (
                 <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                  <p className="break-all font-mono text-sm">{formula}</p>
-                  <ApplyFormulaButton formula={formula} disabled={isSearching} />
+                  <p className="break-all font-mono text-sm">{simplified}</p>
+                  <ApplyFormulaButton formula={simplified} disabled={isSearching} />
                 </div>
               )}
             </div>
             {featureResult?.warnings?.map((warning, index) => <AlertMessage key={index} tone="warning">{warning}</AlertMessage>)}
-            {featureResult && (featureResult.candidates
-              ? <p className="text-sm text-muted-foreground">这是旧版候选列表。返回上一步重新检索后，可按技术特征和检索方式筛选全部结果。</p>
-              : <ResultSourceFilter sources={resultSources} value={resultFilter} disabled={resultsBusy}
-                  onChange={next => void runFeatureSearch(0, next)} />)}
+            {!featureResult && exploration?.partial && <AlertMessage tone="warning">
+              {exploration.status === "ready" ? "本轮语义检索达到资源预算或时限，仅展示已完成的结果。可缩小检索范围后重试。" : "语义检索暂不可用，本轮仅显示检索式命中结果。"}
+            </AlertMessage>}
+            {featureResult?.candidates && <p className="text-sm text-muted-foreground">旧版记录仅展示已保存的候选文献。返回上一步可重新检索全部结果。</p>}
+            <div ref={resultsTop} tabIndex={-1} className="scroll-mt-3 outline-none empty:mb-0">
+              <ResultSourceFilter {...sourceControls} />
+            </div>
             {!isSearching && (
               <>
                 <div className="flex items-center justify-between">
@@ -740,7 +807,6 @@ export function SearchFormulaWorkflow({
                   <>
                     <PatentSearchResults
                       results={searchResults}
-                      sources={featureResult ? resultSources : undefined}
                       searchFormulaConversationId={savedConversationId}
                     />
                     {total > SEARCH_PAGE_SIZE && (

@@ -30,7 +30,8 @@ test("专利检索输入与分组编辑在同一处完成", async t => {
   const checkActions = async () => {
     const [reset, filter, submit] = await Promise.all([clear, trigger, search].map(item => item.boundingBox()));
     const surface = await page.locator(".input-surface").boundingBox();
-    assert.ok(reset.x >= surface.x && submit.x + submit.width <= surface.x + surface.width, "操作区在输入框内");
+    assert.ok(reset.y >= surface.y + surface.height && submit.y >= surface.y + surface.height, "操作区在输入框外的下方");
+    assert.equal(await page.locator('.input-surface [aria-label="检索操作"]').count(), 0);
     const actions = await page.getByRole("group", { name: "检索操作", exact: true }).boundingBox();
     const icon = await clear.locator("svg").boundingBox();
     assert.ok(Math.abs(icon.x - actions.x) <= 9, "清空图标与输入区左边缘对齐");
@@ -62,7 +63,7 @@ test("专利检索输入与分组编辑在同一处完成", async t => {
       await checkActions();
       // 窄屏调整宽度时，浏览器可能滚动到输入光标处。同一帧读取两者的坐标。
       const gap = await text.evaluate(input => {
-        const reset = input.parentElement.querySelector('[aria-label="清空条件"]');
+        const reset = input.closest("section").querySelector('[aria-label="清空条件"]');
         return reset.getBoundingClientRect().top - input.getBoundingClientRect().bottom;
       });
       assert.ok(gap >= 0, `按钮位于正文下方 ${width}，实际间距 ${gap}px`);
@@ -128,6 +129,10 @@ test("专利检索输入与分组编辑在同一处完成", async t => {
     await button("应用筛选").click();
     const edited = await text.inputValue();
     await button("分组编辑").click();
+    const preview = await page.locator('[aria-label="化简预览"]').innerText();
+    assert.equal((preview.match(/"静态障碍物"/g) || []).length, 1);
+    assert.match(preview, /"静态障碍物" AND .*"地图更新".* OR .*"机器人路径"/);
+    assert.match(preview, /"地图编辑" AND "固定障碍物"/);
     for (const width of [320, 375, 1440]) {
       await page.setViewportSize({ width, height: 920 });
       await nextFrame();
@@ -135,8 +140,10 @@ test("专利检索输入与分组编辑在同一处完成", async t => {
     }
     await Promise.all([page.waitForResponse("**/api/agent/reports"), search.click()]);
     assert.ok(await button("专利检索结果").isDisabled());
-    assert.equal(submissions[0].formula, edited);
+    assert.equal(submissions[0].formula, preview);
     assert.equal(submissions[0].applicant, "测试企业");
+    await button("文本编辑").click();
+    assert.equal(await text.inputValue(), edited);
     await clear.click();
     assert.equal(await text.inputValue(), "");
     assert.equal(await page.getByRole("list", { name: "当前筛选条件" }).count(), 0);
@@ -151,7 +158,7 @@ test("专利检索输入与分组编辑在同一处完成", async t => {
     assert.equal(submissions[1].docNumber, "CN212485369U");
     assert.equal(submissions[1].formula, undefined);
   });
-  await t.test("从技术特征生成的多组检索式直接分组展示，可还原未修改的原文", async () => {
+  await t.test("生成多组检索式后默认文本编辑，手动切换分组后仍可还原原文", async () => {
     const features = ["温差调速", "冷却液回路"].map((text, index) => ({ id: "F" + index, text, synonyms: [] }));
     const state = {
       strategy: { topic: "电池液冷", keywords: ["温差调速"] },
@@ -165,10 +172,16 @@ test("专利检索输入与分组编辑在同一处完成", async t => {
     } } }));
     await page.goto("/report?conversationId=grouped");
     await button("生成检索式").click();
-    await button("确认").click();
+    assert.equal(await button("文本编辑").getAttribute("aria-pressed"), "true");
+    assert.equal(await button("分组编辑").getAttribute("aria-pressed"), "false");
+    assert.equal(await text.inputValue(), '"温差调速" OR "冷却液回路"');
+    await button("分组编辑").click();
     await rows.nth(1).waitFor();
     assert.equal(await button("分组编辑").getAttribute("aria-pressed"), "true");
     await button("全部组 AND").click();
+    const vectors = page.getByRole("group", { name: "语义检索输入" });
+    assert.deepEqual(await vectors.getByRole("textbox").evaluateAll(inputs => inputs.map(el => el.value)), ["温差调速", "冷却液回路"]);
+    assert.match(await vectors.innerText(), /AND/);
     for (const width of [320, 375, 768, 1440]) {
       await page.setViewportSize({ width, height: 920 });
       await nextFrame();
@@ -179,7 +192,7 @@ test("专利检索输入与分组编辑在同一处完成", async t => {
         (restore.x >= reset.x + reset.width && restore.x + restore.width <= filter.x), "还原入口不挤占清空和筛选操作");
     }
     await button("使用生成的检索式").click();
-    assert.equal(await text.inputValue(), '(("温差调速")) OR (("冷却液回路"))');
+    assert.equal(await text.inputValue(), '"温差调速" OR "冷却液回路"');
   });
   assert.deepEqual(errors, []);
 });

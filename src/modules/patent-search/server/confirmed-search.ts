@@ -1,3 +1,4 @@
+import { canExplore, workspacePage } from "@/modules/patent-search/server/search/workspace-search";
 import type { SearchStrategy } from "../contracts/agent";
 import type { AgentEvent } from "@/modules/conversations/contracts";
 import {
@@ -78,12 +79,13 @@ export function createConfirmedPatentSearchStream(input: {
           const params = {
             ...strategy,
             searchScope: "all" as const,
+            ...(strategy.formula ? { traceFormulaGroups: true } : {}),
             browseAll: true,
             limit: 10,
           };
           let result;
           try {
-            result = await searchPatents(params);
+            result = canExplore(strategy) ? await workspacePage(strategy, 10) : await searchPatents(params);
           } catch (error) {
             if (
               !(error instanceof OpenSearchNotConfiguredError) &&

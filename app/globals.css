@@ -291,6 +291,19 @@
 .report-canvas > :last-child, .report-canvas > [hidden] { margin-block-end: 0; }
 .report-canvas:has(.report-input) { padding-bottom: 40px; }
 .report-input { min-width: 0; }
+.report-canvas:has(#patent-query-title) {
+  display: flex;
+  min-height: 100%;
+  flex-direction: column;
+  padding-bottom: 20px;
+}
+.report-canvas:has(> .report-search-results:not([hidden])) { padding-top: 0; }
+.report-input:has(#patent-query-title) {
+  margin-bottom: 0;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+}
 .report-canvas .input-surface:has(textarea:focus-visible) {
   outline: 2px solid var(--ring);
   outline-offset: 2px;

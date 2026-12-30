@@ -155,6 +155,7 @@ export const patchSchema = z.object({
   section: sectionKeySchema,
   content: z.string().max(40000),
   reason: z.string().max(2000),
+  needsReview: z.boolean().optional(),
   optimizationBasis: z.array(optimizationBasisSchema).max(5).optional(),
   optimizationReviewNotes: z.array(z.object({
     quote: z.string().trim().min(1).max(300),
@@ -211,6 +212,15 @@ export const patentInsightSchema = z.object({
   limitations: z.array(z.string().max(1000)).max(8),
   createdAt: z.string().datetime(),
 });
+const imageCheckFields = {
+  checkKey: z.string().length(64).optional(),
+  checkStats: z.object({
+    queueMs: z.number().int().nonnegative(),
+    elapsedMs: z.number().int().nonnegative(),
+    attempts: z.number().int().min(0).max(2),
+    retryReason: z.string().max(120).optional(),
+  }).optional(),
+};
 export const modelResultSchema = z.object({
   reply: z.string().max(6000),
   facts: z.array(factSchema).max(100),
@@ -227,6 +237,7 @@ export const modelResultSchema = z.object({
       z.object({
         id: z.string().uuid(),
         detection: z.enum(["passed", "warning", "failed", "pending"]),
+        ...imageCheckFields,
         imageType: figureTypeSchema.optional(),
         reason: z.string().max(2000),
         review: imageReviewSchema.optional(),
@@ -236,6 +247,7 @@ export const modelResultSchema = z.object({
     .optional(),
 });
 export const imageSchema = z.object({
+  ...imageCheckFields,
   section: z.enum(["technicalSolution", "techBackground"]).optional(),
   sourceFigureNumber: z.number().int().positive().optional(),
   id: z.string().uuid(),
@@ -274,6 +286,7 @@ export const stateSchema = z.object({
     section: sectionKeySchema,
     sourceId: z.string(),
     tableId: z.string().uuid(),
+    textOffset: z.number().int().min(0).max(40000).optional(),
   })).optional(),
   sources: z.array(sourceSchema).max(150),
   facts: z.array(factSchema).max(150),
@@ -282,6 +295,7 @@ export const stateSchema = z.object({
   problemDetection: z.object({
     issues: z.array(issueSchema).max(40),
     sections: sectionsSchema,
+    tableIds: z.array(z.string().uuid()).optional(),
     figureRequirements: figureRequirementsSchema.optional(),
   }).optional(),
   backgroundProblemDetection: backgroundProblemDetectionSchema.optional(),
@@ -318,6 +332,7 @@ export const commandSchema = z
       "edit",
       "accept",
       "undo-optimization",
+      "dismiss-suggestion",
       "restore",
       "image",
       "remove-image",
@@ -339,6 +354,7 @@ export const commandSchema = z
     sections: sectionsSchema.partial().optional(),
     solutionBlocks: solutionBlocksSchema.optional(),
     blockId: z.string().min(1).max(100).optional(),
+    solutionScope: z.enum(["text", "all"]).optional(),
     keywords: keywordDefinitionsSchema.optional(),
     captions: z
       .array(z.object({ id: z.string().uuid(), caption: z.string().max(1000), textOffset: z.number().int().min(0).max(40000).optional() }))
@@ -350,6 +366,7 @@ export const commandSchema = z
     images: z.array(imageSchema).max(MAX_DISCLOSURE_IMAGES).optional(),
     imageId: z.string().uuid().optional(),
     tableRows: clipboardRowsSchema.optional(),
+    tableQualification: z.string().trim().max(1000).optional(),
     tableId: z.string().uuid().optional(),
     search: z
       .object({
@@ -363,7 +380,7 @@ export const commandSchema = z
   .superRefine((value, ctx) => {
     if (value.action === "message" && !value.message && !value.source)
       ctx.addIssue({ code: "custom", message: "请输入方案或补充信息" });
-    if (["edit", "accept", "revise", "undo-optimization"].includes(value.action) && !value.section)
+    if (["edit", "accept", "revise", "undo-optimization", "dismiss-suggestion"].includes(value.action) && !value.section)
       ctx.addIssue({ code: "custom", message: "请选择章节" });
     if (value.action === "edit" && value.content === undefined)
       ctx.addIssue({ code: "custom", message: "缺少章节内容" });
@@ -426,6 +443,8 @@ export interface DisclosureTask {
   status: "idle" | "running" | "failed";
   error: string | null;
   updatedAt: string;
-  pending: DisclosureCommand | null;
+  pending: (DisclosureCommand & {
+    imageProgress?: Record<string, "running" | "done" | "reused" | "failed">;
+  }) | null;
   lastOperationId: string | null;
 }

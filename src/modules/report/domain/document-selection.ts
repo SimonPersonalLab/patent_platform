@@ -1,6 +1,15 @@
 import { z } from "zod";
 import { reportWorkflowContextSchema } from "../contracts";
 
+// 直接填写或替换方案时，不能沿用另一份交底书的特征和原文证据。
+export function solutionDisclosure(technicalSolution: string) {
+  return {
+    inventionName: "", technicalField: "", technicalProblem: "", backgroundTechnology: "",
+    technicalSolution, beneficialEffects: "", keyTechnicalFeatures: [],
+    searchKeywords: [], ipcSuggestions: [], sourceTextLength: technicalSolution.length,
+  };
+}
+
 // 在领取审批之前核对当前任务的候选范围。历史任务也必须明确勾选后才能继续。
 export function parseDocumentSelection(
   input: unknown,

@@ -1,8 +1,7 @@
 import { withVisionCapacity } from "@/infrastructure/ai/model-concurrency";
 import {
   disclosureActionTimeoutMs,
-  modelTimeout,
-  visionModelTimeoutMs,
+  figureTimeoutMs,
 } from "@/infrastructure/ai/runtime-config";
 import { modelErrorStatus } from "@/infrastructure/ai/structured-output";
 import { recordProcessError } from "@/infrastructure/observability/process-trace";
@@ -21,7 +20,7 @@ import {
 
 /** 同批附图共享交底书操作预算，给已完成结果的校验和保存留出时间。 */
 export function withImageDetectionBudget<T>(action: () => Promise<T>) {
-  const total = disclosureActionTimeoutMs();
+  const total = disclosureActionTimeoutMs("check-images");
   return withPreparationBudget(action, total - Math.min(10_000, Math.floor(total / 10)));
 }
 
@@ -64,22 +63,35 @@ export class ImageDetectionError extends Error {
 
 /** 与文档视觉识别共用并发队列和重试规则。仅获得容量后才开始单次模型计时。 */
 export function runImageDetection<T>(
-  attempt: (signal: AbortSignal, timeout: number, retry: boolean) => Promise<T>,
+  attempt: (signal: AbortSignal, timeout: number, retry: boolean, compact: boolean) => Promise<T>,
+  options?: {
+    canReduce?: boolean;
+    stats?: { queueMs: number; attempts: number; retryReason?: string };
+  },
 ) {
   return withImageDetectionBudget(async () => {
     const overall = preparationSignal();
     let waiting = true;
     try {
-      return await withVisualRetry(retry => {
+      return await withVisualRetry((retry, previous) => {
+        const stats = options?.stats;
+        const oversized = modelErrorStatus(previous) === 413;
+        const compact = retry && (oversized || isVisualTimeout(previous));
+        if (stats && retry) stats.retryReason = oversized ? "图片过大" : describeVisualError(previous);
+        const queuedAt = Date.now();
         waiting = true;
         return withVisionCapacity(overall, () => {
           waiting = false;
-          const timeout = retry
-            ? modelTimeout("AI_VISION_RETRY_TIMEOUT_MS", visionModelTimeoutMs())
-            : visionModelTimeoutMs();
-          return preparationCall(signal => attempt(signal, timeout, retry), timeout);
+          if (stats) {
+            stats.queueMs += Date.now() - queuedAt;
+            stats.attempts++;
+          }
+          const timeout = figureTimeoutMs(retry);
+          return preparationCall(signal => attempt(signal, timeout, retry, compact), timeout);
+        }).finally(() => {
+          if (waiting && stats) stats.queueMs += Date.now() - queuedAt;
         });
-      }, overall);
+      }, overall, options?.canReduce);
     } catch (error) {
       assertOperationActive();
       if (error instanceof OperationCancelledError) throw error;

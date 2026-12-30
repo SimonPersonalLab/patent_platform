@@ -3,13 +3,15 @@ import { patentSearchStrategySchema } from "@/modules/patent-search/contracts/ag
 import { keywordInputRouteSchema, retrievalPlanSchema, type RetrievalPlan } from "@/modules/patent-search/contracts/retrieval";
 import { KEYWORD_INPUT_ROUTE_ID, normalizeKeywordGroups } from "@/modules/patent-search/domain/formula-builder";
 import { recommendIPC } from "@/modules/patent-search/server/ipc/recommendation";
-import { applyReportFormula, featurePlanFormula, reportFeatureFormula } from "../domain/report-keyword-formula";
+import { featureResultSources, formulaLabels } from "../domain/result-sources";
+import { configureModes, applyReportFormula, featurePlanFormula, reportFeatureFormula } from "../domain/report-keyword-formula";
 import { buildFeatureQuery, normalizeIpcCandidate } from "./services/feature-query-preparation/service";
 
 // 复用逐特征编辑器。关键词只用于检索，不作为待评价的技术方案或比对证据。
 function keywordSearch(topic: string, keywordPlan: RetrievalPlan) {
+  const formula = featurePlanFormula(keywordPlan);
   const manualSearch = patentSearchStrategySchema.parse({
-    topic, formula: featurePlanFormula(keywordPlan), keywords: [], searchScope: "all",
+    topic, formula, formulaLabels: formulaLabels(formula, featureResultSources(keywordPlan)), keywords: [], searchScope: "all",
     sortBy: "relevance", limit: 50,
   });
   return { keywordPlan, manualSearch };
@@ -20,12 +22,11 @@ export async function prepareKeywordSearch(keywords: string[], signal: AbortSign
   const suggestions = await recommend(text, 5, { signal });
   const ipcCodes = [...new Set(suggestions.map(item => normalizeIpcCandidate(item.code)).filter((code): code is string => !!code))];
   const keywordGroups = normalizeKeywordGroups(keywords);
-  const route = buildFeatureQuery({
+  const route = buildFeatureQuery(configureModes({
     id: KEYWORD_INPUT_ROUTE_ID, featureId: "F1", purpose: "TOPIC", label: "输入关键词",
-    keywords, keywordGroups, keywordMatch: "all", keywordStatus: "ready", searchMode: "keywords",
+    keywords, keywordGroups, keywordMatch: "all", keywordStatus: "ready",
     ipcCodes, ipcCandidates: ipcCodes.map(code => ({ code, validationStatus: "FORMAT_VALID_VERSION_UNVERIFIED" })),
-    formula: reportFeatureFormula({ keywords, keywordGroups }),
-  });
+  }));
   return keywordSearch(text.slice(0, 300), retrievalPlanSchema.parse({
     mode: "feature-semantic", preparationStage: "queries", retrievalMethod: "keyword",
     features: [{ id: "F1", text, importance: "KEY", isInnovation: false, synonyms: [] }],

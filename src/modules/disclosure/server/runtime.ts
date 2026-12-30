@@ -1,10 +1,13 @@
+import { chapterTables, tableClaimIssues } from "../domain/table-evidence";
+import { figureInput, reusableFigure, invalidateChangedFigures } from "./services/image-detection/context";
+import { withFigureProgress } from "./services/image-detection/progress";
 import { mastra } from "../../../bootstrap/mastra";
 import { traceStage } from "@/infrastructure/observability/process-trace";
 import { assertOperationActive, bindOperationAlias, onOperationCancel } from "@/infrastructure/operations/cancellation";
 import { stateSchema, type DisclosureCommand, type DisclosureState } from "../contracts";
-import { mergeSectionImpacts, sectionImpactsFor } from "../domain/dependencies";
+import { mergeSectionImpacts, sectionImpactsFor, updateSuggestionsAfterEdit } from "../domain/dependencies";
 import { saveDisclosureWritingStep } from "../domain/writing-flow";
-import { remapImageOffsets } from "../domain/inline-image-layout";
+import { remapImageOffsets, remapTableOffsets } from "../domain/inline-image-layout";
 import { findDisclosureSuggestion, isUserChapterSection } from "../domain/chapter-policy";
 import { disclosureMaterialLength } from "../domain/disclosure-tables";
 import { TableInputError, updatePastedTables } from "../domain/pasted-tables";
@@ -29,6 +32,7 @@ import {
   getDisclosureVersion,
   getDisclosureAsset,
   renewDisclosureLease,
+  saveFigureProgress,
 } from "./task-service";
 
 export class DisclosureRequestError extends Error {
@@ -129,15 +133,11 @@ export async function executeDisclosure(
       const imageId = command.action === "check-images" ? command.imageId : undefined;
       const images = imageId ? state.images.filter(image => image.id === imageId) : state.images;
       if (imageId && !images.length) throw new DisclosureRequestError("图片已移除，请刷新后重试。", 404);
-      const imageAssets = [
-        "check",
-        "check-solution",
-        "check-images",
-        "optimize-solution",
-      ].includes(command.action)
+      const imageAssets = command.action === "check-solution" || command.action === "check-images" ||
+        (command.action === "optimize-solution" && command.solutionScope !== "text")
         ? (
             await mapWithConcurrency(
-              images,
+              images.filter(image => imageId || !reusableFigure(image, figureInput(state,image).checkKey)),
               4,
               async (image) => {
                 const asset = await getDisclosureAsset(
@@ -158,15 +158,19 @@ export async function executeDisclosure(
         : undefined;
       const run = await mastra.getWorkflow("disclosureWorkflow").createRun();
       const result = await traceStage("disclosure.workflow", () =>
-        run.start({
-          inputData: { state, command, imageAssets },
-        }),
+        withFigureProgress(
+          (image, phase) => saveFigureProgress(resourceId, id, command,
+            state.images.findIndex(item => item.id === image.id), image, phase),
+          () => run.start({ inputData: { state, command, imageAssets } }),
+        ),
       );
       if (result.status !== "success") throw new Error("交底书生成步骤失败");
       state = stateSchema.parse(result.result);
     } else {
       if (command.action === "save-step")
         state = saveDisclosureWritingStep(state, command);
+      if (command.action === "dismiss-suggestion")
+        state.suggestions = state.suggestions.filter(patch => patch.section !== command.section);
       if (command.action === "restore") {
         const snapshot = await getDisclosureVersion(
           resourceId,
@@ -195,6 +199,10 @@ export async function executeDisclosure(
             : snapshot ? snapshot.sections[section] : suggestion?.content;
         if (content === undefined)
           throw new DisclosureRequestError("修改建议已失效", 409);
+        if (command.action === "accept") {
+          const conflict = tableClaimIssues(chapterTables(state, section), content)[0];
+          if (conflict) throw new DisclosureRequestError("附表核对未通过，已保留原稿。" + conflict, 409);
+        }
         if (section === "technicalSolution" && command.action === "accept") {
           const original = getUserTechnicalSolution(state);
           if (
@@ -208,6 +216,7 @@ export async function executeDisclosure(
               400,
             );
         }
+        remapTableOffsets(state, section, before, content);
         Object.assign(state.sections, { [section]: content });
         if (section === "technicalSolution") {
           const remapped = remapImageOffsets(state.images, before, content);
@@ -247,13 +256,7 @@ export async function executeDisclosure(
           };
         if (!state.lockedSections.includes(section))
           state.lockedSections.push(section);
-        state.suggestions = state.suggestions.filter(
-          (p) =>
-            p.section !== section &&
-            !(
-              section === "technicalSolution" && isUserChapterSection(p.section)
-            ),
-        );
+        updateSuggestionsAfterEdit(state, section);
         if (command.action === "edit")
           state.sources.push({
             id: command.operationId,
@@ -314,6 +317,7 @@ export async function executeDisclosure(
               patch.content,
             )),
       );
+      invalidateChangedFigures(state);
       state.issues = checkDisclosure(state);
       state.stage = state.issues.length ? "draft" : "ready";
     }

@@ -27,11 +27,13 @@ const {
   saveDisclosureWritingStep,
   shouldCheckOnFirstSolutionEntry,
 } = require("../../src/modules/disclosure/domain/writing-flow.ts");
-test("首次从背景进入方案时检测，返回时不重复", () => {
+test("首次从背景进入方案只检查已有图片，纯文字不检测，返回时不重复", () => {
  const state=initialState();
  state.writingStep=1; state.reviewedStep=1;
  assert.equal(shouldCheckOnFirstSolutionEntry(state,2),false);
  state.sections.technicalSolution="传感器采集温度并控制冷却泵的转速。";
+ assert.equal(shouldCheckOnFirstSolutionEntry(state,2),false);
+ state.images.push({id:crypto.randomUUID()});
  assert.equal(shouldCheckOnFirstSolutionEntry(state,2),true);
  state.reviewedStep=2;
  assert.equal(shouldCheckOnFirstSolutionEntry(state,2),false);

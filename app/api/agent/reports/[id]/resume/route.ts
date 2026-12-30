@@ -2,7 +2,8 @@ import { z } from "zod";
 import { getAnonymousResourceId } from "@/modules/conversations/server/anonymous-session";
 import { prepareSelectedReferences, ReportMaterialError } from "@/modules/report/server/direct-report";
 import { patentSearchStrategySchema } from "@/modules/patent-search/contracts/agent";
-import { classifiedReportPatentSchema, reportApprovalSchema } from "@/modules/report/contracts";
+import { reportApprovalSchema } from "@/modules/report/contracts";
+import { parseClassificationReview, ReviewInputError, usesScopedReview } from "@/modules/report/server/classification-review";
 import { reportEvaluationConfirmationSchema } from "@/modules/report/domain/evaluation-confirmation";
 import { resumeReportWorkflow } from "@/modules/report/server/runtime";
 import {
@@ -82,12 +83,12 @@ export async function POST(
       input.data = await prepareSelectedReferences(input.data, task.state);
     }
     if (input.decision === "approve" && input.kind === "classification-review") {
-      const supplied = z.object({ classifications: z.array(classifiedReportPatentSchema).optional() }).parse(input.data || {});
-      if (supplied.classifications) {
-        const available = new Set(task.state?.classifications?.map(item => item.patent.id));
-        if (supplied.classifications.some(item => !available.delete(item.patent.id)))
-          return Response.json({ error: "复核文献与本次比对不一致，请刷新后重试" }, { status: 400 });
-      }
+      if (!task.state?.classifications) return Response.json({ error: "缺少比对记录，请重新比对" }, { status: 409 });
+      const data = parseClassificationReview(task.state, input.data);
+      const original = new Map(task.state.classifications.map(row => [row.patent.id, row.classification.category]));
+      if (usesScopedReview(task.state) && data.classifications.some(row => original.get(row.patent.id) !== row.classification.category))
+        throw new ReviewInputError("请先确认方案，再按方案修改文献类型");
+      input.data = data;
     }
     if (regenerate && task.state) {
       const { runFromReportSnapshot } = await import("@/modules/report/server/runtime");
@@ -122,6 +123,7 @@ export async function POST(
     });
     return Response.json({ report });
   } catch (error) {
+    if (error instanceof ReviewInputError) return Response.json({ error: error.message }, { status: 400 });
     if (error instanceof ReportMaterialError) return Response.json({ error: error.message }, { status: 422 });
     if (error instanceof z.ZodError || error instanceof SyntaxError)
       return Response.json({ error: "报告确认参数不正确" }, { status: 400 });

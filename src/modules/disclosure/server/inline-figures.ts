@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { DisclosureState } from "../contracts";
 import { bodyParagraph, exportLines, exportParagraph } from "./word-layout";
-import { imageTextOffset, inlineBodyWithoutDuplicateCaptions } from "../domain/inline-image-layout";
-import { tablesForSection } from "../domain/disclosure-tables";
+import { inlineSection } from "../domain/inline-image-layout";
 import { wordDisclosureTable } from "./word-tables";
 
 // 预览与导出共用技术方案内的图文定位规则。
@@ -16,29 +15,15 @@ const bodySections = [
 export function prepareDisclosureFigures(state: DisclosureState) {
   const sections = { ...state.sections };
   const fields = bodySections.map(section => {
-    const images = state.images.filter(image => (image.section || "technicalSolution") === section);
-    const cleaned = inlineBodyWithoutDuplicateCaptions(state.sections[section], images);
+    const { text, items } = inlineSection(state, section);
     const marker = `DISCLOSURE_BODY_${randomUUID()}`;
     sections[section] = marker;
-    const lines: string[] = [];
-    const locations = new Map<number, number>();
-    let cursor = 0;
-    for (const image of [...cleaned.images].sort((a,b) =>
-      imageTextOffset(a, state.images.findIndex(item => item.id === a.id), cleaned.text) -
-      imageTextOffset(b, state.images.findIndex(item => item.id === b.id), cleaned.text))) {
-      const index = state.images.findIndex(item => item.id === image.id);
-      const offset = imageTextOffset(image, index, cleaned.text);
-      if (offset > cursor || !lines.length) lines.push(...exportLines(cleaned.text.slice(cursor, offset)));
-      locations.set(index, lines.length - 1);
-      cursor = offset;
-    }
-    if (cursor < cleaned.text.length || !lines.length) lines.push(...exportLines(cleaned.text.slice(cursor)));
-    return { section, marker, lines, locations };
+    return { section, marker, text, items };
   });
   return {
     sections,
     insert(document: string, figures: string[]) {
-      if (figures.length !== fields.reduce((sum, field) => sum + field.locations.size, 0))
+      if (figures.length !== fields.reduce((sum, field) => sum + field.items.filter(item => "index" in item).length, 0))
         throw new Error("附图位置不完整，无法导出");
       const inserted = new Set<string>();
       const result = document.replace(
@@ -54,15 +39,14 @@ export function prepareDisclosureFigures(state: DisclosureState) {
             /\s+w14:(?:paraId|textId)="[^"]*"/g,
             "",
           ));
-          const prose = field.lines
-            .map((line, lineIndex) => {
-              const text = exportParagraph(template, line);
-              return text + figures
-                .filter((_, index) => field.locations.get(index) === lineIndex)
-                .join("");
-            })
-            .join("");
-          return prose + tablesForSection(state, field.section).map(wordDisclosureTable).join("");
+          const render = (text: string) => exportLines(text).map(line => exportParagraph(template, line)).join("");
+          let cursor = 0, result = "";
+          for (const item of field.items) {
+            if (item.offset > cursor) result += render(field.text.slice(cursor, item.offset));
+            result += "table" in item ? wordDisclosureTable(item.table) : figures[item.index];
+            cursor = item.offset;
+          }
+          return result + (cursor < field.text.length || !result ? render(field.text.slice(cursor)) : "");
         },
       );
       if (inserted.size !== fields.length)

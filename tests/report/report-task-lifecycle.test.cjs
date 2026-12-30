@@ -79,6 +79,7 @@ function runtimeHarness() {
       "./classification-progress": { withClassificationProgress: (_handler, action) => action() },
       "@/modules/patent-search/server/services/retrieval-plan/service": {},
       "@/modules/patent-search/domain/formula-builder": {},
+      "@/modules/patent-search/domain/formula-simplifier": require("../../src/modules/patent-search/domain/formula-simplifier.ts"),
       "../../patent-search/contracts/agent": { searchStrategyFieldsSchema: { parse: value => value }, searchStrategySchema: { parse: value => value } },
       "../../../bootstrap/mastra": {
         mastra: { getWorkflow: () => ({ createRun: async () => run }) },
@@ -199,6 +200,18 @@ test("新报告的逐特征检索计划完整传入工作流，所有检索式�
   const input = h.executions[0].input.inputData;
   assert.equal(input.retrievalPlan, initialRetrievalPlan);
   assert.equal(input.generatedFormula, '(TIAB="液冷板") OR (TIAB="温度传感器")');
+});
+test("报告初始合并式自动提取共同条件，原始路线完整保留", async () => {
+  const h = runtimeHarness();
+  const routes = ['TI="电池" AND CL="液冷"', 'TI="电池" AND DESC="风冷"'].map(formula => ({ formula }));
+  const before = structuredClone(routes);
+  await h.runtime.startReportWorkflow({ task, resourceId: "owner", disclosure: { inventionName: "电池包" },
+    initialRetrievalPlan: { mode: "feature-semantic", routes },
+    initialStrategy: { keywords: ["电池", "液冷", "风冷"], ipcCodes: [], keywordGroups: [], rationale: "逐特征检索" } });
+  await h.callbacks[0]();
+  const input = h.executions[0].input.inputData;
+  assert.equal(input.generatedFormula, 'TI="电池" AND (CL="液冷" OR DESC="风冷")');
+  assert.deepEqual(input.retrievalPlan.routes, before);
 });
 test("报告取消后重试使用新工作流恢复原审批点，避免复用仍在运行的旧run",async()=>{
   const h=runtimeHarness();

@@ -19,7 +19,7 @@ const KEYWORDS_EXPLANATION_TEMPLATE_STRING = `你需要判断技术方案中哪�
 1. 如果依据已有知识和上下文可可靠理解词义，或属于常见术语，就不提取；例如 AI、APP、CNN、RNN 均不要提取。不要把模型已知的标准缩写列出来要求工程师重复解释。
 2. 全文任何位置已提供中文名称、括号注释、定义或充分解释的词不提取，例如“卷积神经网络（CNN）”“ABC（中文含义）”“ABC：中文解释”。
 3. 只保留依据已有知识和本文仍无法可靠确定含义、存在多义性、项目自定义或语义不明且影响理解方案的英文缩写。不得猜测其含义或全称。允许没有任何待解释术语，不要凑数。
-4. 只输出 JSON 对象，含 keywords 数组，每项包含 term（原文缩写）、needsExplanation（必须确实需要解释才为true）、reason（简短说明结合哪段上下文仍存在什么理解疑点，不猜测或填写术语释义）。最多10项，没有则输出 {{"keywords":[]}}。
+4. 只输出 JSON 对象，含 keywords 数组，每项包含 term（原文缩写）、needsExplanation（必须确实需要解释才为true）、reason（简述疑点）、explanation（用一句中文写明原文能确认的用途或作用，不推测全称）。连用途都无法确认时 explanation 留空。最多10项，没有则输出 {{"keywords":[]}}。
 
 请直接输出 JSON 结果，不要包含 Markdown 代码块标记（如 \`\`\`json），也不要包含开场白。`;
 
@@ -31,7 +31,9 @@ const TECHNICAL_TERMS_TEMPLATE = `从专利交底书的技术方案提取有助�
 按技术重要性排序，每项 term 必须逐字复制原文中连续出现的名称，保留大小写。不要改写、拼接、翻译或添加原文外的词。
 1. 中文专业术语和中英混合术语优先。选择能区分技术特征的部件、材料、工艺、算法、测量量或技术机制的具体名称，长度为 2 至 60 字。即使你理解术语也可提取。略去章节标题、整句、普通动词和“装置”“模块”“数据”等泛称。
 2. 单独的英文缩写仅在已有知识结合全文仍无法确定含义、且影响理解时提取，附 needsExplanation 为 true 和 reason 简述疑点。常见词如 AI、APP、CNN、RNN，以及文中已有中文标注或充分解释的缩写均不提取。
-3. 不生成释义或推测全称。仅输出 JSON 对象，含 keywords 数组，每项包含 term，英文缩写另含 needsExplanation 和 reason。去重后最多 10 项。无符合条件的术语时输出 {{"keywords":[]}}。`;
+3. 为每项填写 explanation，直接用一至两句简短的中文说明术语是什么、在本方案中起什么作用。优先采用原文已有的定义，否则结合上下文和通用专业含义解释。不要重复术语名、使用 Markdown、编造原文没有的结构、参数或效果。
+4. 对含义不明的缩写，只描述原文能确认的作用，不推测全称。没有可靠依据时 explanation 留空，不把疑点或“请补充”等提示写进释义。
+5. 仅输出 JSON 对象，含 keywords 数组，每项包含 term 和 explanation，英文缩写另含 needsExplanation 和 reason。去重后最多 10 项。无符合条件的术语时输出 {{"keywords":[]}}。`;
 
 const model = createStructuredModel({ temperature: 0.1, timeout: modelTimeout("AI_TEXT_TIMEOUT_MS", 120000, 300000), maxRetries: slowModelProfile() ? 0 : 1, streaming: false });
 const termChain = (template: string) => RunnableSequence.from([

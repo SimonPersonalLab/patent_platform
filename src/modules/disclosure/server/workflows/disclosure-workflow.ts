@@ -115,7 +115,11 @@ const executeTools = createStep({
           const check = checked[checkIndex];
           const toolName = names[checkIndex];
           // 仅合并该工具负责的字段，不能用其旧快照覆盖其他工具的结果。
-          result.issues.push(...check.issues.slice(baseline.issues.length));
+          const addedIssues = check.issues.slice(baseline.issues.length);
+          // 合并后有条数上限，不能让大量语言优化提示挤掉复检问题或失败状态。
+          if (command.action === "optimize-solution" && toolName === "detectDisclosureProblemsTool")
+            result.issues = result.issues.slice(0, 40 - addedIssues.length);
+          result.issues.push(...addedIssues);
           if (command.action === "explain-terms" || command.action === "check-images")
             result.reply = check.reply;
           if (toolName === "polishDisclosureSolutionTool") {

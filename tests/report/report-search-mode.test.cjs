@@ -126,7 +126,7 @@ test("未来向量补充也不附加关键词模式中停用的IPC过滤", async
   }
 });
 
-test("技术特征卡默认展开，展示 OR 分组与候选 IPC，关键词模式不自动带入 IPC", () => {
+test("生成页只展示关键词关系，字段和 IPC 留在编辑卡片", () => {
   const grouped = { ...route(), keywords: ["温度传感器", "测温元件", "冷却模块"], keywordGroups: [
     { keywords: ["温度传感器", "测温元件"], operator: "OR" }, { keywords: ["冷却模块"], operator: "AND" },
   ] };
@@ -135,14 +135,12 @@ test("技术特征卡默认展开，展示 OR 分组与候选 IPC，关键词模
     stage: "queries", onChange() {},
   }));
   const markup = render(grouped);
-  assert.match(markup, /<details[^>]+id="feature-query-feature-F1"[^>]+open/);
+  assert.match(markup, /id="feature-query-feature-F1"/);
   assert.match(markup, /温度反馈控制机制/);
-  assert.match(markup, /温度传感器 OR 测温元件/);
-  assert.match(markup, /<option value="keywords" selected="">关键词检索/);
-  assert.match(markup, /关键词＋IPC 检索/);
-  assert.match(markup, /IPC 中文释义/);
-  assert.doesNotMatch(markup.match(/<textarea[^>]*>[\s\S]*?<\/textarea>/)[0], /H01M/);
-  assert.match(render(setReportSearchMode(grouped, "keywords_ipc")), /IPC 中文释义/);
+  assert.match(markup, /温度传感器.* OR .*测温元件.* AND .*冷却模块/);
+  assert.match(markup, /编辑检索条件/);
+  assert.doesNotMatch(markup, /IPC 中文释义|仅 IPC|H01M|<textarea/);
+  assert.doesNotMatch(render(setReportSearchMode(grouped, "keywords_ipc")), /IPC 中文释义|H01M/);
 });
 
 test("文献对比为 X 类提示范围内无差异，最终报告省略不同点", () => {

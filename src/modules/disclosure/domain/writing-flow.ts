@@ -3,9 +3,8 @@ import type {
   DisclosureState,
   SectionKey,
 } from "../contracts";
-import { mergeSectionImpacts, sectionImpactsFor } from "./dependencies";
-import { isUserChapterSection } from "./chapter-policy";
-import { remapImageOffsets } from "./inline-image-layout";
+import { mergeSectionImpacts, sectionImpactsFor, updateSuggestionsAfterEdit } from "./dependencies";
+import { remapImageOffsets, remapTableOffsets } from "./inline-image-layout";
 import { reflowDisclosureProse } from "./prose-layout";
 import { canUndoOptimization, solutionBlockLayout } from "./optimization-undo";
 
@@ -43,12 +42,12 @@ export function getDisclosureReviewedStep(state: DisclosureState): number {
   );
 }
 
-/** 首次从背景进入技术方案时检查已有材料，返回时不重复触发。 */
+/** 首次从背景进入技术方案时仅检查已有图片，返回时不重复触发。 */
 export function shouldCheckOnFirstSolutionEntry(state: DisclosureState, targetStep: number): boolean {
   return targetStep === 2 &&
     getDisclosureWritingStep(state) === 1 &&
     getDisclosureReviewedStep(state) < 2 &&
-    (!!state.sections.technicalSolution.trim() || state.images.length > 0);
+    state.images.length > 0;
 }
 
 /** JSONB 返回的对象字段顺序可能变化，草稿比较只关心内容及数组顺序。 */
@@ -106,6 +105,7 @@ export function saveDisclosureWritingStep(
   ][]) {
     const previousText = state.sections[field];
     if (previousText === text) continue;
+    remapTableOffsets(next, field, previousText, text);
     const previousBlocks = field === "technicalSolution" ? state.solutionBlocks : undefined;
     const reflowedBlocks = previousBlocks?.map(block => ({ ...block, content: reflowDisclosureProse(block.content).text }));
     const layoutOnly = reflowedBlocks?.length && previousBlocks?.map((block) => block.content).join("\n") === previousText
@@ -154,11 +154,7 @@ export function saveDisclosureWritingStep(
       text,
     });
     if (!next.lockedSections.includes(field)) next.lockedSections.push(field);
-    next.suggestions = next.suggestions.filter(
-      (patch) =>
-        patch.section !== field &&
-        !(field === "technicalSolution" && isUserChapterSection(patch.section)),
-    );
+    updateSuggestionsAfterEdit(next, field);
     next.sectionImpacts = mergeSectionImpacts(
       next.sectionImpacts,
       sectionImpactsFor(field),

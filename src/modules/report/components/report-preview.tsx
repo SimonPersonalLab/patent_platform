@@ -26,6 +26,40 @@ function ReportBody({ text }: { text: string }) {
   );
 }
 
+function SearchInformation({ data }: { data: ReportData }) {
+  const info = data.searchInfo;
+  const formula = info?.formula ?? data.generatedFormula;
+  if (!formula && !info?.semanticInputs.length && !info?.scope.length)
+    return <p className="text-sm text-muted-foreground">未保存检索条件</p>;
+  return <div className="min-w-0 space-y-4 text-sm leading-6 [overflow-wrap:anywhere]">
+    {formula && <div className="space-y-1.5">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+        <h4 className="font-medium">检索式检索</h4>
+        {info?.formulaHits != null && <span className="text-xs tabular-nums text-muted-foreground">命中 {info.formulaHits} 篇</span>}
+      </div>
+      <p className="max-h-60 overflow-y-auto whitespace-pre-wrap rounded-lg bg-muted/60 px-3 py-2.5 font-mono">{formula}</p>
+    </div>}
+    {info && info.semanticInputs.length > 0 && <div className="space-y-1.5">
+      <div className="flex flex-wrap items-baseline gap-x-3">
+        <h4 className="font-medium">语义检索</h4>
+        {info.connector && <span className="text-xs text-muted-foreground">特征关系 {info.connector}</span>}
+        {info.semanticHits != null && <span className="ml-auto text-xs tabular-nums text-muted-foreground">命中 {info.semanticHits} 篇</span>}
+      </div>
+      <ul className="max-h-72 divide-y overflow-y-auto rounded-lg bg-muted/60 px-3">
+        {info.semanticInputs.map(({ label, text }, index) => (
+          <li key={index} className="flex items-start gap-3 py-2.5">
+            {label && <span className="max-w-[35%] shrink-0 font-mono text-xs font-semibold leading-6 text-primary">{label}</span>}
+            <span className="min-w-0 whitespace-pre-wrap">{text}</span>
+          </li>
+        ))}
+      </ul>
+      {info.semanticNote && <p className="text-xs leading-5 text-muted-foreground">{info.semanticNote}</p>}
+    </div>}
+    {info?.overlap && <p className="font-medium tabular-nums">{info.overlap}</p>}
+    {!!info?.scope.length && <p className="text-muted-foreground">{info.scope.join(" · ")}</p>}
+  </div>;
+}
+
 export function ReportPreview({
   data,
   onConclusionChange,
@@ -59,12 +93,7 @@ export function ReportPreview({
       </SectionNavigation>
       <section tabIndex={-1} className="space-y-3" aria-label="检索信息">
         <h3 className="font-semibold">检索信息</h3>
-        <div className="space-y-2">
-          <p className="text-sm font-medium">检索式</p>
-          <p className="whitespace-pre-wrap break-words rounded-lg bg-muted/60 p-3 font-mono text-sm">
-            {data.generatedFormula || "未生成"}
-          </p>
-        </div>
+        <SearchInformation data={data} />
       </section>
       <section tabIndex={-1} className="space-y-3" aria-label="相关文献及对比结果">
         <h3 className="font-semibold">相关文献及对比结果</h3>

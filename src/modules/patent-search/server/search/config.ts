@@ -1,3 +1,5 @@
+import { isTokenHubVL } from "@/infrastructure/ai/tokenhub-embedding";
+
 export interface PatentSearchConfig {
   url: string;
   username: string;
@@ -8,6 +10,11 @@ export interface PatentSearchConfig {
   vectorField: string;
   vectorEnabled: boolean;
   vectorTopK: number;
+  semanticMinScore?: number;
+  semanticScoreGap?: number;
+  hybridScoreGap?: number;
+  evidenceLimit?: number;
+  semanticBudget?: number;
   candidateLimit: number;
   timeoutMs: number;
   readinessTtlMs: number;
@@ -49,6 +56,8 @@ export function getPatentSearchConfig(
     return result;
   };
   const model = env.PATENT_EMBEDDING_MODEL || env.OPENAI_EMBEDDING_MODEL || "";
+  const embeddingUrl = env.PATENT_EMBEDDING_BASE_URL || env.OPENAI_EMBEDDING_BASE_URL ||
+    env.OPENAI_BASE_URL || "https://api.openai.com/v1";
   if (
     !env.OPENSEARCH_TEXT_INDEX?.trim() &&
     (env.OPENSEARCH_CORE_INDEX?.trim() ||
@@ -71,6 +80,11 @@ export function getPatentSearchConfig(
     vectorField: name(env.PATENT_VECTOR_FIELD, "title_abstract_vector"),
     vectorEnabled: env.PATENT_VECTOR_SEARCH_ENABLED !== "false",
     vectorTopK: integer(env.PATENT_VECTOR_TOP_K, 100, 1, 1000),
+    semanticMinScore: integer(env.PATENT_SEMANTIC_MIN_SCORE_PCT, 65, 0, 100) / 100,
+    semanticScoreGap: integer(env.PATENT_SEMANTIC_SCORE_GAP_PCT, 12, 0, 100) / 100,
+    hybridScoreGap: integer(env.PATENT_HYBRID_SCORE_GAP_PCT, 6, 0, 100) / 100,
+    evidenceLimit: integer(env.PATENT_EVIDENCE_LIMIT, 60, 0, 100),
+    semanticBudget: integer(env.PATENT_SEMANTIC_BUDGET, 2048, 128, 10000),
     candidateLimit: integer(env.PATENT_SEARCH_CANDIDATES, 200, 20, 1000),
     timeoutMs: integer(env.OPENSEARCH_TIMEOUT_MS, 10000, 100, 60000),
     readinessTtlMs: integer(
@@ -81,15 +95,11 @@ export function getPatentSearchConfig(
     ),
     embeddingModel: model,
     embeddingVersion: env.PATENT_EMBEDDING_VERSION || model,
-    embeddingUrl:
-      env.PATENT_EMBEDDING_BASE_URL ||
-      env.OPENAI_EMBEDDING_BASE_URL ||
-      env.OPENAI_BASE_URL ||
-      "https://api.openai.com/v1",
+    embeddingUrl,
     embeddingKey:
       env.PATENT_EMBEDDING_API_KEY ||
       env.OPENAI_EMBEDDING_API_KEY ||
-      env.OPENAI_API_KEY ||
+      (!isTokenHubVL(model, embeddingUrl) && env.OPENAI_API_KEY) ||
       "",
   };
 }

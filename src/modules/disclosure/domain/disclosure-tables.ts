@@ -15,11 +15,18 @@ export function tablePlacementsForQuotes(
   quotes: DisclosureState["technicalSolutionQuotes"],
 ) {
   const placed = new Map<string, NonNullable<DisclosureState["tablePlacements"]>[number]>();
+  let base = 0;
   for (const { sourceId, quote } of quotes || []) {
     const source = state.sources.find(item => item.id === sourceId);
     const inQuote = (source?.tables || []).map(table => ({ table, offset: quote.indexOf(tableMarker(table.id)) }))
       .filter(item => item.offset >= 0).sort((a, b) => a.offset - b.offset);
-    for (const { table } of inQuote) placed.set(table.id, { section, sourceId, tableId: table.id });
+    for (const { table, offset } of inQuote) {
+      const after = quote.slice(offset + tableMarker(table.id).length);
+      const introduction = after.match(/^(?:以下为原材料所附表格。|原表按“[^。]{1,240}。”?)/)?.[0] || "";
+      const textOffset = base + withoutTableMarkers(quote.slice(0, offset)).length + introduction.length;
+      placed.set(table.id, { section, sourceId, tableId: table.id, textOffset });
+    }
+    base += withoutTableMarkers(quote).length + 1;
   }
   return [...placed.values()];
 }
@@ -67,8 +74,7 @@ export function sectionWithTables(state: DisclosureState, section: SectionKey) {
   const appendix = tables.map(table =>
     [table.qualification, disclosureTableText(table)].filter(Boolean).join("\n")
   ).join("\n\n");
-  const excerpt = appendix.length > 12000 ? appendix.slice(0, 12000) + "\n（附表内容已截断）" : appendix;
-  return [text, excerpt].filter(Boolean).join("\n\n");
+  return [text, appendix].filter(Boolean).join("\n\n");
 }
 
 export function disclosureMaterialLength(source: { text: string; tables?: DisclosureTable[] }) {

@@ -16,6 +16,7 @@ export function planDisclosureTools(command: DisclosureCommand): {
       "save-step",
       "edit",
       "accept",
+      "dismiss-suggestion",
       "restore",
       "image",
       "remove-image",
@@ -42,12 +43,14 @@ export function planDisclosureTools(command: DisclosureCommand): {
   if (command.action === "optimize-solution")
     return {
       requiresSolution: false,
-      tools: [
-        "polishDisclosureSolutionTool",
-        "detectDisclosureProblemsTool",
-        "checkDisclosureImagesTool",
-        "explainDisclosureTermsTool",
-      ],
+      tools: command.solutionScope === "text"
+        ? ["polishDisclosureSolutionTool", "detectDisclosureProblemsTool"]
+        : [
+            "polishDisclosureSolutionTool",
+            "detectDisclosureProblemsTool",
+            "checkDisclosureImagesTool",
+            "explainDisclosureTermsTool",
+          ],
     };
   if (command.action === "explain-terms")
     return { requiresSolution: false, tools: ["explainDisclosureTermsTool"] };

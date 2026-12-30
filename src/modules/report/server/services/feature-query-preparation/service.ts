@@ -1,6 +1,6 @@
 import type { RetrievalPlan } from "@/modules/patent-search/contracts/retrieval";
 import { normalizeKeywordGroups } from "@/modules/patent-search/domain/formula-builder";
-import { reportIpcCodes, reportKeywordGroups } from "../../../domain/report-keyword-formula";
+import { activeKeywords, hasScopedKeywords, reportIpcCodes, reportKeywordGroups } from "../../../domain/report-keyword-formula";
 
 type Route = RetrievalPlan["routes"][number];
 
@@ -15,11 +15,19 @@ export function buildFeatureQuery(route: Route, confirmed = false): Route {
   const ipcCodes = [...new Set(route.ipcCodes.map(normalizeIpcCandidate).filter((code): code is string => !!code))];
   if (ipcCodes.length !== new Set(route.ipcCodes.map(code => code.replace(/\s+/g, "").toUpperCase())).size)
     throw new Error(`${route.featureId || route.id} 的 IPC 分类号格式无效，请核对。`);
+  const words = activeKeywords(route);
+  // 多选时 keywordQuery 仅描述可独立执行的关键词分支。完整范围由检索式和类型共同确定。
+  const simple = route.formulaMode !== "manual" && !hasScopedKeywords(route) && route.groupConnector !== "OR"
+    && (route.searchModes ? route.searchModes.includes("keywords") : route.searchMode !== "ipc");
   const prior = new Map((route.ipcCandidates || []).map(item => [item.code, item.validationStatus]));
   return {
     ...route, ipcCodes, keywordMatch: "all",
     ipcCandidates: ipcCodes.map(code => ({ code, validationStatus: prior.get(code) || "USER_ENTERED_UNVERIFIED" })),
-    keywordQuery: route.formulaMode === "manual" || route.searchMode === "ipc" ? undefined : { fields: ["title", "abstract", "claims", "description"], terms: [...route.keywords], groups: normalizeKeywordGroups(route.keywords, reportKeywordGroups(route)), operator: "all", ipcCodes: reportIpcCodes({ ...route, ipcCodes }) },
+    keywordQuery: simple ? {
+      fields: ["title", "abstract", "claims", "description"], terms: words,
+      groups: normalizeKeywordGroups(words, reportKeywordGroups(route)), operator: "all",
+      ipcCodes: route.searchModes ? [] : reportIpcCodes({ ...route, ipcCodes }),
+    } : undefined,
     queryStatus: confirmed ? "confirmed" : "pending_validation",
   };
 }

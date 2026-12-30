@@ -6,8 +6,41 @@ const objectVocabulary: [RegExp, string[]][] = [
   [/换热器|换热设备|热交换器/, ["热交换装置", "热交换器"]],
   [/激光雷达|\blidar\b/i, ["光波", "激光", "光学"]],
   [/人脸|面部识别|刷脸/, ["面部", "人脸", "生物特征"]],
+  [/减速器|减速机|齿轮箱|变速箱|传动箱/, ["传动装置", "传动箱", "齿轮传动"]],
+  [/电控柜|配电柜|开关柜|配电箱/, ["配电盘", "开关装置", "配电装置"]],
+  [/声级|分贝|环境噪声|环境声音|环境声|听力|声压/, ["声波", "声音强度", "声压", "声学"]],
+  [/二维条码|二维码|扫码|条形码/, ["条形码", "条码", "图形编码", "记录载体"]],
+  [/抽水|水泵|排水泵/, ["液体泵", "泵的控制", "泵的安全"]],
+  [/锂电芯|电瓶|蓄电池/, ["二次电池", "蓄电池", "电池组"]],
+  [/透镜|镜片/, ["光学表面", "光学元件", "透镜"]],
+  [/机床|车床|数控铣/, ["机床", "金属加工"]],
+  [/颗粒分选|筛分|过筛|筛选机/, ["筛分", "筛选", "筛子"]],
 ];
 
 export function technicalContext(text: string) {
   return objectVocabulary.flatMap(([pattern, titles]) => pattern.test(text) ? titles : []);
+}
+
+// 从“对象 + 动作/目的”中分离实体。这里只生成排序证据，不把推断的词写进正式检索式。
+const mechanisms: [RegExp, string[]][] = [
+  [/测量|计量|量测/, ["测量", "测定"]],
+  [/防尘|防水|防雨|挡灰|阻止.+进入/, ["密封", "防护", "防水", "防尘"]],
+  [/检漏|漏气|泄漏|气密/, ["流体密封性", "泄漏", "气密"]],
+  [/气压|胎压|压力测量/, ["测量压力", "测量轮胎压力", "压力计", "流体压力"]],
+  [/识读|读取|扫码/, ["读取", "识别", "读出", "阅读"]],
+  [/磨边|修边|修整/, ["边缘", "磨削", "倒角"]],
+  [/冷暖|冬夏|制冷.+供暖/, ["可逆", "可逆循环", "加热和冷却", "制冷和加热"]],
+  [/湿润|补水|加湿/, ["调湿", "制备测试用样品", "润湿", "湿润"]],
+  [/油污|废液|去油/, ["清洁", "废料", "净化", "分离"]],
+];
+
+export function technicalProfile(words: string[], feature: string) {
+  const focus = words.join("、");
+  const text = [focus, feature].join("\n");
+  const stems = words.map(word => word.replace(/(?:防尘|防水|防雨|降噪|气密|防护|保护|识读|检测|测量|散热|冷却|收纳|清洗|磨边|筛分|驱动|焊接|控温|控制|回收|调节|除臭)+$/u, ""))
+    .filter((stem, i) => stem !== words[i] && stem.length >= 2 && stem.length <= 12);
+  const aliases = technicalContext(text);
+  const objects = [...new Set([...aliases, ...stems.filter(stem => !aliases.length || stem.length > 2)])];
+  const methods = mechanisms.flatMap(([pattern, titles]) => pattern.test(text) ? titles : []);
+  return { objects, methods };
 }

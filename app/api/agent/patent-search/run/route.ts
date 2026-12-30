@@ -1,3 +1,4 @@
+import { canExplore, workspacePage } from "@/modules/patent-search/server/search/workspace-search";
 import { z } from "zod";
 import { getAnonymousResourceId } from "@/modules/conversations/server/anonymous-session";
 import { patentSearchStrategySchema } from "@/modules/patent-search/contracts/agent";
@@ -60,12 +61,13 @@ export async function POST(request: Request) {
     const searchParams = {
         ...input.strategy,
         searchScope: "all" as const,
+        ...(input.strategy.formula ? { traceFormulaGroups: true } : {}),
         browseAll: true as const,
         limit: 10,
     };
     let searchResult;
     try {
-      searchResult = await searchPatents(searchParams);
+      searchResult = canExplore(input.strategy) ? await workspacePage(input.strategy, 10) : await searchPatents(searchParams);
     } catch (error) {
       if (!(error instanceof OpenSearchUnavailableError) && !(error instanceof OpenSearchNotConfiguredError)) throw error;
       if (error instanceof OpenSearchUnavailableError) console.warn("OpenSearch 不可用，工作台使用标题/摘要降级检索");

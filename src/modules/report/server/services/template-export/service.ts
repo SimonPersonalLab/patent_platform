@@ -25,6 +25,8 @@ export async function generateReportDocumentFromTemplate(
   const zip = new AdmZip(templateBuffer);
 
   let documentXml = zip.readAsText("word/document.xml");
+  if (data.searchInfo?.semanticInputs.length)
+    documentXml = documentXml.replace("检索词（或检索式）", "检索信息");
 
   // 在模板原有三段中填入完整行，保留段落属性与字体，不额外追加评估字段段落。
   const summary = formatEvaluationSummary(data);

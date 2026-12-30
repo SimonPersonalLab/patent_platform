@@ -2,14 +2,13 @@ import { z } from "zod";
 import { searchPatents } from "@/modules/patent-search/server/services/patent-search/service";
 import { parsePatentNumber, patentNumberForAnalysis } from "@/modules/patents/domain/patent-number";
 import { reportWorkflowContextSchema, type ReportWorkflowContext } from "../contracts";
-import { MAX_SELECTED_PATENTS } from "../domain/search-conditions";
-import { parseDocumentSelection } from "../domain/document-selection";
+import { parseDocumentSelection, solutionDisclosure } from "../domain/document-selection";
 
 export class ReportMaterialError extends Error {}
 
 const inputSchema = z.object({
   technicalSolution: z.string().trim().min(20, "请填写至少 20 字的技术方案").max(50000),
-  publicationNumbers: z.array(z.string().trim().min(1).max(40)).max(MAX_SELECTED_PATENTS),
+  publicationNumbers: z.array(z.string().trim().min(1).max(40)),
   uploadedReferences: reportWorkflowContextSchema.shape.uploadedReferences.unwrap().default([]),
 });
 
@@ -21,13 +20,9 @@ export async function prepareDirectReport(input: unknown, lookup = searchPatents
     selectedPatentIds: items.map(item => item.id), uploadedReferences, technicalSolution,
   }, items, true);
   return {
-    disclosure: {
-      inventionName: "", technicalField: "", technicalProblem: "", backgroundTechnology: "",
-      technicalSolution, beneficialEffects: "", keyTechnicalFeatures: [],
-      searchKeywords: [], ipcSuggestions: [], sourceTextLength: technicalSolution.length,
-    },
+    disclosure: solutionDisclosure(technicalSolution),
     directReferences: {
-      searchResult: { items, total: items.length, offset: 0, limit: MAX_SELECTED_PATENTS },
+      searchResult: { items, total: items.length, offset: 0, limit: Math.max(1, items.length) },
       selectedPatentIds: selection.selectedPatentIds,
       uploadedReferences: selection.uploadedReferences,
     },
@@ -78,12 +73,10 @@ export async function prepareSelectedReferences(input: unknown, state: ReportWor
   }).parse(input);
   const candidates = state.searchResult?.items || [];
   const selected = candidates.filter(patent => form.selectedPatentIds.includes(patent.id));
-  if (form.selectedPatentIds.length + form.publicationNumbers.length > MAX_SELECTED_PATENTS)
-    throw new ReportMaterialError("已选专利和公开号合计最多 10 篇");
   const added = await resolveReferences(form.publicationNumbers, form.uploadedReferences, selected, lookup);
   const additionalPatents = added.filter(item => !candidates.some(patent => patent.id === item.id));
   const selection = parseDocumentSelection({
     ...form, selectedPatentIds: [...form.selectedPatentIds, ...added.map(item => item.id)],
-  }, [...candidates, ...additionalPatents], !!(state.manualSearch || state.directReport));
+  }, [...candidates, ...additionalPatents], !!(state.manualSearch || state.directReport) && !(state.retrievalPlan && state.disclosure?.technicalSolution.trim()));
   return { ...selection, additionalPatents };
 }

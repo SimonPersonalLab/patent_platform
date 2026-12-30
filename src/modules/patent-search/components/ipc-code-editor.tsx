@@ -84,9 +84,11 @@ function ipcLevel(code: string) {
 export function IpcCodeBadge({
   code,
   lookup,
+  side = "top",
 }: {
   code: string;
   lookup: ReturnType<typeof useIpcMeanings>;
+  side?: "top" | "bottom";
 }) {
   const [open, setOpen] = useState(false);
   const contentId = useId();
@@ -124,7 +126,7 @@ export function IpcCodeBadge({
         id={contentId}
         ref={contentRef}
         role="tooltip"
-        side="top"
+        side={side}
         sideOffset={8}
         collisionPadding={12}
         className="max-h-[min(75dvh,var(--radix-hover-card-content-available-height))] w-[min(28rem,calc(100vw-2rem))] overflow-y-auto overscroll-contain rounded-xl p-0 text-left text-sm font-normal whitespace-normal break-words shadow-lg"

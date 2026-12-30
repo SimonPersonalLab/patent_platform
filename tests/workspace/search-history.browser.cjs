@@ -85,3 +85,36 @@ test("专利检索可在待确认记录和已完成记录之间连续切换，�
   assert.deepEqual(approvals[0].strategy.keywords, ["电机控制"]);
   assert.deepEqual(errors, []);
 });
+
+test("独立工作台按输入执行检索，附加 IPC 优先匹配时保留跨分类命中", async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ baseURL: process.env.REPORT_TEST_BASE_URL || "http://localhost:3000" });
+  page.setDefaultTimeout(8000);
+  const queries = [];
+  await page.route("**/api/**", route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/patent-search/run")) {
+      queries.push(route.request().postDataJSON().strategy);
+      return route.fulfill({ status: 422, json: { error: "已记录本次请求" } });
+    }
+    return route.fulfill({ json: { items: [] } });
+  });
+  await page.goto("/patent-search");
+  const click = name => page.getByRole("button", { name, exact: true }).click();
+  const submit = name => Promise.all([page.waitForResponse("**/patent-search/run"), click(name)]);
+  await page.getByLabel("检索关键词", { exact: true }).fill("液冷 AND 电池");
+  await page.getByLabel("IPC 分类号", { exact: true }).fill("H01M");
+  await page.getByLabel("IPC 匹配方式", { exact: true }).selectOption("prefer");
+  await submit("应用筛选条件并检索");
+  assert.equal(queries[0].exploration.mode, "hybrid");
+  assert.equal(queries[0].exploration.ipcPolicy, "prefer");
+  assert.equal(queries[0].exploration.ipc, "H01M");
+  assert.doesNotMatch(queries[0].formula, /H01M/);
+  assert.equal(await page.getByRole("group", { name: "检索执行方式" }).count(), 0);
+  await click("检索式");
+  await page.getByLabel("完整检索式", { exact: true }).fill("液冷 AND H01M");
+  await submit("应用检索式并检索");
+  assert.notEqual(queries[1].exploration?.mode, "formula");
+  assert.match(queries[1].formula, /H01M/);
+});

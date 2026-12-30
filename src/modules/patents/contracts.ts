@@ -1,4 +1,5 @@
 export interface PatentComparisonMaterial {
+  contentVersion?: string;
   id: string;
   claims: string;
   description: string;

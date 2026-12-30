@@ -1,8 +1,6 @@
 import type { SearchStrategy } from "@/modules/patent-search/contracts/agent";
 import { formatPublicationNumber } from "@/modules/patents/domain/patent-number";
 
-export const MAX_SELECTED_PATENTS = 10;
-
 // 保留独立的字段限制，避免把申请人或日期误作可执行的关键词。
 export function describeSearchFilters(search?: SearchStrategy) {
   if (!search) return [];

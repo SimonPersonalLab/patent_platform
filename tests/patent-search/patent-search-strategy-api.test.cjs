@@ -729,6 +729,7 @@ test("报告启动保留公共策略分组并预先构建检索式和检索计�
       buildRetrievalPlan: () => ({ routes: [{ id: "topic" }] }),
     },
     "@/modules/patent-search/domain/formula-builder": require("../../src/modules/patent-search/domain/formula-builder.ts"),
+    "@/modules/patent-search/domain/formula-simplifier": require("../../src/modules/patent-search/domain/formula-simplifier.ts"),
     "../../patent-search/contracts/agent": { searchStrategySchema: identity, searchStrategyFieldsSchema: identity },
     "../contracts": {
       reportWorkflowContextSchema: identity,

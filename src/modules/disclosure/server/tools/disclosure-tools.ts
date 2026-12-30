@@ -85,7 +85,7 @@ export const checkDisclosureImagesTool = featureTool(
 );
 export const explainDisclosureTermsTool = featureTool(
   "explain-disclosure-terms",
-  "手动提取技术方案中的专业术语及需解释的英文缩写，优化时仅筛选缩写。释义由工程师填写。",
+  "提取技术方案中的专业术语及需解释的英文缩写，优化时仅筛选缩写。为新增术语提供参考释义，保留已有条目。",
   "terms",
 );
 

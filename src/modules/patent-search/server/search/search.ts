@@ -222,7 +222,9 @@ export async function searchOpenSearchPatents(
       _source: sourceFields,
       query: {
         bool: {
-          filter: filters,
+          filter: params.semanticOnly
+            ? [...filters, semanticIds.length ? { terms: { patent_id: semanticIds } } : { match_none: {} }]
+            : filters,
           should: [
             { bool: { must: [query], _name: "lexical" } },
             ...(semanticIds.length

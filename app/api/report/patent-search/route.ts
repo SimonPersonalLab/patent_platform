@@ -21,8 +21,17 @@ async function handleCancellablePost(request: NextRequest) {
           { status: 400 },
         );
       }
+      if (body.unified === true) {
+        const { formulaPage } = await import("@/modules/patent-search/server/search/workspace-search");
+        const { patentSearchStrategySchema } = await import("@/modules/patent-search/contracts/agent");
+        const strategy = patentSearchStrategySchema.parse({
+          topic: "检索式", formula: body.formula, keywords: [], ipcCodes: [], sortBy: "relevance",
+        });
+        return NextResponse.json({ success: true, ...await formulaPage(strategy, body) });
+      }
       const result = await searchPatents({
         formula: body.formula,
+        traceFormulaGroups: true,
         sortBy: "relevance",
         browseAll: body.browseAll === true,
         cursor: typeof body.cursor === "string" ? body.cursor : undefined,

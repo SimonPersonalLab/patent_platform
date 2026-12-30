@@ -517,3 +517,31 @@ test("normal observations remain visible and historical internal text uses safe 
     /isBlackLines|false/,
   );
 });
+
+test("实际送检副本收到 413 时改用较小图和相关正文，原图不变且保留覆盖范围提示", async t => {
+  visionSettings(t,{OPENAI_VISION_MODEL:"qwen3.6",OPENAI_VISION_URL:"http://vision.invalid/v1",OPENAI_VISION_API_KEY:"fixture",AI_VISION_TIMEOUT_MS:"2500",AI_VISION_RETRY_TIMEOUT_MS:"2500"});
+  const sharp = require("sharp");
+  const data = await sharp({create:{width:3000,height:1600,channels:3,background:"white"}})
+    .composite([{input:{create:{width:2300,height:950,channels:3,background:"black"}}}]).png().toBuffer();
+  const base64=data.toString("base64"),requests=[];
+  t.mock.method(globalThis,"fetch",async(url,init)=>{
+    const body=JSON.parse(init.body);
+    const [details,image]=body.messages[1].content;
+    const meta=await sharp(Buffer.from(image.image_url.url.split(",")[1],"base64")).metadata();
+    requests.push({meta,details:JSON.parse(details.text)});
+    if(requests.length===1)return Response.json({error:{message:"too large"}},{status:413});
+    return Response.json({id:"fixture",object:"chat.completion",created:0,model:body.model,choices:[{index:0,message:{role:"assistant",content:JSON.stringify({...validImage,imageType:"engineering"})},finish_reason:"stop"}]});
+  });
+  const stats={queueMs:0,attempts:0};
+  const result=await require("../../src/modules/disclosure/server/services/image-detection/service.ts").detectImageProperties({
+    imageUrl:"",original:{base64,mime:"image/png"},technicalSolution:"甲".repeat(7200)+"参见图3，控制器连接温度开关。",caption:"图3",stats
+  });
+  assert.equal(data.toString("base64"),base64);
+  assert.equal(requests.length,2);
+  assert.ok(requests[1].meta.width<requests[0].meta.width);
+  assert.ok(requests[1].details.technicalSolution.length<=4000);
+  assert.match(requests[1].details.technicalSolution,/温度开关/);
+  assert.equal(result.review.status,"warning");
+  assert.equal(stats.retryReason,"图片过大");
+  assert.equal(stats.attempts,2);
+});

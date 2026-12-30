@@ -154,6 +154,7 @@ function AssistantWorkspaceContent({
   >(null);
   const [reportBusy, setReportBusy] = useState(false);
   const [reportRequestKey, setReportRequestKey] = useState(0);
+  const [incomingSearch, setIncomingSearch] = useState<SearchStrategy>();
   const [reportSessionKey, setReportSessionKey] = useState(0);
   const [reportTool, setReportTool] = useState<ReportTool>(() => {
     const tool = initialWorkspace === "report" ? searchParams.get("tool") : null;
@@ -837,6 +838,7 @@ function AssistantWorkspaceContent({
   };
   const startNewReport = () => {
     if (workspaceBusy) return;
+    setIncomingSearch(undefined);
     setSelectedReportConversationId(null);
     setActiveReportConversationId(null);
     setReportRequestKey(0);
@@ -946,6 +948,7 @@ function AssistantWorkspaceContent({
             loadError={Boolean(conversationLoadError)}
             onGenerate={handleSend}
             onApply={handleWorkbenchSearch}
+            onExplore={query => { openReport(undefined, "search"); setIncomingSearch(query); }}
             onRetry={() => {
               if (conversationLoadError)
                 void handleSelectConversation(conversationLoadError);
@@ -1143,6 +1146,7 @@ function AssistantWorkspaceContent({
               embedded
               active={reportOpen}
               landingTool={reportTool}
+              initialSearch={incomingSearch}
               initialConversationId={selectedReportConversationId}
               requestKey={reportRequestKey}
               onExit={() => setReportOpen(false)}
