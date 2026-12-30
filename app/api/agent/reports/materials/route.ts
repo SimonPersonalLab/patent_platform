@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { cancellableRequest } from "@/infrastructure/operations/cancellation";
 import { getAnonymousResourceId } from "@/modules/conversations/server/anonymous-session";
 import { extractDisclosureMaterial } from "@/modules/disclosure/server/material-parser";
+import { PdfRuntimeError } from "@/modules/disclosure/server/pdf-parser";
 import { parseUploadedPatentFile, UploadedPatentParseError } from "@/modules/patents/server/services/uploaded-patent/service";
 import { validateDisclosureUpload } from "@/modules/report/domain/disclosure-upload";
 
@@ -37,6 +38,8 @@ export async function POST(request: Request) {
       });
       return Response.json({ reference });
     } catch (error) {
+      if (error instanceof PdfRuntimeError)
+        return Response.json({ error: error.message }, { status: 503 });
       if (error instanceof UploadedPatentParseError)
         return Response.json({ error: error.message }, { status: error.status });
       return Response.json({ error: "材料解析失败，请检查文件内容或改用文本" }, { status: 422 });

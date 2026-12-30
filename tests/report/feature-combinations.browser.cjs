@@ -661,7 +661,10 @@ test("生成后可独立编辑语义输入和检索式，切换 IPC 方式不覆
   assert.equal(await input.inputValue(), original);
   assert.equal(await vector.inputValue(), "点云测距与配准");
   await button("清空条件").click();
+  // 清空后下一帧会把焦点交给检索式，等焦点稳定再输入，防止文本落入另一个框。
+  await page.waitForFunction(() => document.activeElement?.id === "manual-query");
   await page.locator("#semantic-query").fill("多传感器同步采样进行融合定位");
+  assert.equal(await input.inputValue(), "");
   await submit();
   assert.equal(query.exploration.mode, "semantic");
   assert.equal(query.exploration.semanticText, "多传感器同步采样进行融合定位");
@@ -681,9 +684,24 @@ test("检索类型随所选词与 IPC 更新，独立预览并按技术特征保
   assert.deepEqual(await checked(), [true, false, false]);
   assert.ok(await box("仅 IPC").isDisabled());
   assert.ok(await box("关键词 + IPC").isDisabled());
+  await box("仅关键词").click();
+  await page.getByText("请至少选择一种检索式类型", { exact: true }).waitFor();
+  assert.deepEqual(await checked(), [true, false, false], "最后一种可用检索式不能被取消");
   await feature.selectOption("route-F2");
   assert.deepEqual(await checked(), [true, true, true]);
   assert.equal(await dialog.locator("textarea[readonly]").count(), 3);
+  const labels = ["仅关键词", "关键词 + IPC", "仅 IPC"];
+  const original = await dialog.locator("textarea[readonly]").evaluateAll(rows => rows.map(r => r.value));
+  // 切换时先选后取消，覆盖七种非空组合，预览顺序应始终与类型一致。
+  for (const mask of [1, 2, 3, 4, 5, 6, 7]) {
+    for (const selected of [true, false]) {
+      for (const [index, label] of labels.entries()) {
+        if (Boolean(mask & (1 << index)) === selected) await box(label).setChecked(selected);
+      }
+    }
+    assert.deepEqual(await dialog.locator("textarea[readonly]").evaluateAll(rows => rows.map(r => r.value)),
+      original.filter((_, index) => mask & (1 << index)));
+  }
   if (process.env.CONDITION_SCREENSHOTS)
     await dialog.screenshot({ path: process.env.CONDITION_SCREENSHOTS + "/types.png" });
   await box("L1-02 选用关键词 LiDAR").uncheck();

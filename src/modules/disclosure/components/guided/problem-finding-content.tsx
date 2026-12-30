@@ -1,4 +1,29 @@
 import { readProblemFinding } from "@/modules/disclosure/domain/grounded-problems";
+import type { SolutionCompleteness } from "@/modules/disclosure/contracts";
+
+const levelLabels = { vague: "需补充具体做法", partial: "部分完整", complete: "基本完整" };
+
+export function SolutionAssessment({ assessment }: { assessment: SolutionCompleteness }) {
+  const questions = [...new Set(assessment.missingItems)];
+  return (
+    <section aria-label="方案完整度" className="space-y-2 border-b pb-4 text-sm leading-6 [overflow-wrap:anywhere]">
+      <h3 className="flex flex-wrap items-baseline gap-x-2 font-semibold">
+        方案完整度
+        <span className={assessment.level === "complete" ? "text-primary" : "text-amber-800 dark:text-amber-300"}>
+          {levelLabels[assessment.level]}
+        </span>
+      </h3>
+      <p>{assessment.reason}</p>
+      {!!questions.length && <>
+        <h4 className="font-medium">建议补充</h4>
+        <ul className="list-disc space-y-1 pl-5 marker:text-muted-foreground">
+          {questions.map(question => <li key={question}>{question}</li>)}
+        </ul>
+      </>}
+      {assessment.level === "vague" && <p className="text-muted-foreground">请补充具体做法后再优化，原文已保留。</p>}
+    </section>
+  );
+}
 
 /** 解析问题检测的结构化条目；无法解析时回退为去前缀的纯文本。 */
 export function ProblemFindingContent({ message, onLocate }: { message: string; onLocate?: (quote: string) => void }) {

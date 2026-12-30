@@ -26,7 +26,9 @@ test(
     timeout: 30000,
   },
   async () => {
-    const { loadEnvConfig } = require("@next/env");
+    const { loadEnvConfig } = require(require.resolve("@next/env", {
+      paths: [path.dirname(require.resolve("next/package.json"))],
+    }));
     const { Client } = require("pg");
     loadEnvConfig(process.cwd(), true, { info() {}, error() {} });
     const config = process.env.MASTRA_DATABASE_URL

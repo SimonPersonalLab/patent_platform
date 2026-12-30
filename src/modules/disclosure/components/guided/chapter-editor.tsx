@@ -171,6 +171,7 @@ export function InlineFigure({
   if (!image || !task) return null;
   return (
     <figure id={"figure-" + image.id} className="space-y-3 rounded-lg border bg-muted/20 p-3">
+      {/* eslint-disable-next-line @next/next/no-img-element -- 附件由浏览器携带当前会话凭据直接加载。 */}
       <img
         src={`/api/agent/disclosures/${task.id}/assets/${image.id}`}
         alt={caption || `图${index + 1}`}

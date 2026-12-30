@@ -25,13 +25,16 @@ import type {
 } from "../contracts";
 import {
   getUserTechnicalSolution,
+  inspectSolutionInput,
   inspectTechnicalSolution,
   applyExtractedUserSolution,
   TechnicalSolutionPolicyError,
 } from "../domain/technical-solution-policy";
 import { getUserChapter, applyExtractedUserChapters } from "../domain/chapter-policy";
-import { sectionLabels } from "../contracts";
+import { chapterReviewDecision } from "../domain/solution-findings";
+import { reviewChapterState } from "./chapter-review";
 import { mapWithConcurrency } from "./concurrency";
+import { solutionDeadline } from "./solution-retry";
 import { isSourceAbbreviation } from "../domain/abbreviation";
 import { isSourceTechnicalTerm } from "../domain/technical-terms";
 import { assertOperationActive } from "@/infrastructure/operations/cancellation";
@@ -124,6 +127,17 @@ export async function runDisclosureFeature(
     input.result,
   );
   const solution = getUserTechnicalSolution(state);
+  const reviewing = input.command.action === "optimize-solution";
+  if (reviewing && feature !== "images") {
+    const inputCheck = inspectSolutionInput(solution);
+    if (!inputCheck.ready) {
+      if (feature === "polish") {
+        next.reply = inputCheck.message;
+        next.issues.push({ section: "technicalSolution", severity: "warning", message: inputCheck.message });
+      }
+      return next;
+    }
+  }
   if (feature === "images") {
     const imageId = input.command.action === "check-images" ? input.command.imageId : undefined;
     const images = imageId ? state.images.filter(image => image.id === imageId) : state.images;
@@ -293,7 +307,11 @@ export async function runDisclosureFeature(
     }
     return next;
   }
-  const assessment = inspectTechnicalSolution(solution);
+  const effectChapter = feature === "benefits" || feature === "protection";
+  if (effectChapter) next.chapterReview ??= await reviewChapterState(state, input.command.action);
+  const assessment = effectChapter && next.chapterReview
+    ? chapterReviewDecision(next.chapterReview)
+    : feature === "polish" || reviewing ? inspectSolutionInput(solution) : inspectTechnicalSolution(solution);
   if (
     feature !== "background" && !assessment.ready &&
     !(
@@ -321,15 +339,6 @@ export async function runDisclosureFeature(
     // 刚从材料提取的原稿先保存，不能在同一链中替换其逐字来源为生成稿。
     if (userDraft.trim() && !getUserChapter(input.state, section).trim())
       return next;
-    if (feature !== "background" && !userDraft.trim() && !assessment.ready) {
-      next.issues.push({
-        section,
-        severity: "warning",
-        message: `请先填写${sectionLabels[section]}，再进行AI优化。`,
-      });
-      next.reply = `请先填写${sectionLabels[section]}，当前原稿已保留。`;
-      return next;
-    }
     const inventionName = contentFor(input.state, next, "inventionName");
     const technicalField = contentFor(input.state, next, "technicalField");
     if (feature === "background" && (!inventionName || !technicalField)) {
@@ -405,11 +414,12 @@ export async function runDisclosureFeature(
             },
           ];
       const tableData = tableContext(sectionEvidence(state, ["technicalSolution"]));
+      const deadline = solutionDeadline();
       const blockResults = await mapWithConcurrency(
         currentBlocks,
         2,
         async (item, index) => {
-          if ((block && item.id !== block.id) || !item.content.trim()) {
+          if ((block && item.id !== block.id) || !inspectSolutionInput(item.content).ready) {
             return { block: item, failed: false };
           }
           try {
@@ -419,17 +429,19 @@ export async function runDisclosureFeature(
               optimizationType: "standard",
               previousText: currentBlocks.slice(0, index).findLast(({ content }) => content.trim())?.content.slice(-1600),
               followingText: currentBlocks.slice(index + 1).find(({ content }) => content.trim())?.content.slice(0, 1600),
-            });
+            }, deadline);
             return { block: hasMeaningfulOptimization(item.content, content) ? { ...item, content } : item, failed: false };
           } catch (error) {
-            return { block: item, failed: true, reason: error instanceof TechnicalSolutionPolicyError ? error.message : "模型调用失败或超时" };
+            assertOperationActive();
+            recordProcessError("disclosure.solution_polish", error);
+            return { block: item, failed: true, reason: error instanceof TechnicalSolutionPolicyError ? error.message : detectionFailureReason(error) };
           }
         },
       );
       const optimizedBlocks = blockResults.map(({ block }) => block);
       for (let index = 0; index < blockResults.length; index++) {
         if (blockResults[index].failed)
-          next.issues.push({ section: "technicalSolution", severity: "warning", message: `描述 ${index + 1} 的语言优化未完成：${blockResults[index].reason || "模型调用失败或超时"}；原文已保留。` });
+          next.issues.push({ section: "technicalSolution", severity: "warning", message: `${currentBlocks.length > 1 ? "描述 " + (index + 1) + " 的" : ""}语言优化未完成，${blockResults[index].reason}。原文已保留。` });
       }
       if (
         !optimizedBlocks.some(
@@ -452,6 +464,7 @@ export async function runDisclosureFeature(
       )!.solutionBlocks = optimizedBlocks;
       next.reply = "已整理原文表述和上下文衔接，请审阅后采用。";
     } catch (error) {
+      assertOperationActive();
       if (error instanceof TableCoverageError)
         next.issues.push({section:"technicalSolution",severity:"warning",message:"语言优化未完成。" + error.message});
       else addFailure(next, "technicalSolution", "语言和格式优化工具");
@@ -478,11 +491,12 @@ export async function runDisclosureFeature(
       }
       const packets = reviewBatches(state, ["technicalSolution"]);
       const body = state.sections.technicalSolution || solution;
+      const deadline = reviewing ? solutionDeadline() : undefined;
       const reviews = await mapWithConcurrency(packets, 2, async ({ technicalSolution }, index) => {
         try {
           return await analyzeDisclosureProblems({
             technicalSolution: technicalSolution ? [body, technicalSolution].join("\n") : body,
-          });
+          }, deadline === undefined ? undefined : { deadline, assessCompleteness: index === 0 });
         } catch (error) {
           assertOperationActive();
           if (packets.length === 1) throw error;
@@ -506,9 +520,12 @@ export async function runDisclosureFeature(
         next.issues = next.issues.slice(0,40);
         return next;
       }
+      // 每个附表批次都含完整正文，首批一并评估全文。各批均成功后才提交评估。
+      if (reviewing) next.solutionCompleteness = reviews[0]?.completeness;
       if (input.command.action === "check" || input.command.action === "check-solution")
         next.reply = "本轮检查已完成，请复核检查结果；用户技术方案未修改。";
     } catch (error) {
+      assertOperationActive();
       if (error instanceof TableCoverageError) {
         next.issues.push({ section:"technicalSolution", severity:"warning", message:"问题检测工具暂未完成：" + error.message });
         next.reply = error.message;

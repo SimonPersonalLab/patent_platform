@@ -4,6 +4,7 @@ import { FigureTable } from "./guided/figure-table";
 import { FigureCheck, FigureProgress } from "./guided/figure-check";
 
 import * as React from "react";
+import { useEventCallback } from "@/shared/hooks/use-event-callback";
 import { WorkspaceNavigation } from "@/modules/workspace/components/workspace-navigation";
 import { Button } from "@/shared/ui/button";
 import { PatentText } from "@/modules/patents/components/patent-text";
@@ -84,9 +85,13 @@ export function DisclosureTools({
   React.useEffect(() => {
     setRestoreVersion(Math.max(0, (task?.version || 0) - 1));
   }, [task?.id, task?.version]);
-  React.useEffect(() => {
+  // 同一检索结果的轮询更新不应重置用户勾选。
+  const selectDefaults = useEventCallback(() => {
     setPatentIds(search?.items.slice(0, 5).map((item) => item.id) || []);
-  }, [search?.id]);
+  });
+  React.useEffect(() => {
+    selectDefaults();
+  }, [search?.id, selectDefaults]);
   return (
     <Sheet
       open={panel !== null}
@@ -210,6 +215,7 @@ export function DisclosureTools({
                   key={image.id}
                   className="space-y-3 rounded-xl border bg-card p-4"
                 >
+                  {/* eslint-disable-next-line @next/next/no-img-element -- 附件由浏览器携带当前会话凭据直接加载。 */}
                   <img
                     src={`/api/agent/disclosures/${task.id}/assets/${image.id}`}
                     alt={image.caption || image.name}

@@ -71,6 +71,8 @@ const stateWithSolution = (text = original) => {
 };
 const stateWithChapters = () => {
   const state = stateWithSolution();
+  state.problemDetection = { sections: { ...state.sections }, issues: [],
+    completeness: { level: "complete", reason: "已说明温差与泵速的关系。", missingItems: [] } };
   for (const [section, text] of Object.entries({
     techBackground: "用户确认的背景",
     beneficialEffects: "已确认效果",
@@ -305,6 +307,64 @@ test("合法语言优化只成为待确认建议，新增技术内容不会进�
   assert.equal(rejected.suggestions.length, 0);
 });
 
+test("专业短句按本轮完整度决定是否展示建议，保留原文、上次成功结果和其他章节建议", () => {
+  const { inspectSolutionInput } = require("../../src/modules/disclosure/domain/technical-solution-policy.ts");
+  const text = "棘爪啮合。然后，卷筒止转。";
+  for (const value of [text, "CAN", "石墨烯分散于环氧树脂中，经真空脱泡后浇注固化。"])
+    assert.equal(inspectSolutionInput(value).ready, true);
+  const state = stateWithSolution(text);
+  const draft = { section: "techBackground", reason: "背景建议", content: "既有方案依靠摩擦力止转。" };
+  state.suggestions.push(draft);
+  const patch = { section: "technicalSolution", reason: "衔接", content: text.replace("然后", "随后") };
+  const run = (base, level, issues = [], content = patch.content) =>
+    stateSchema.parse(applyModelResult(base, {
+      ...result([{ ...patch, content }]), issues,
+      solutionCompleteness: level && { level, reason: "啮合关系", missingItems: level === "complete" ? [] : ["哪些部件啮合？"] },
+    }, command("optimize-solution", { solutionScope: "text" })));
+  for (const level of ["partial", "complete", "vague"]) {
+    const next = run(state, level);
+    assert.equal(next.problemDetection.completeness.level, level);
+    assert.equal(next.suggestions.length, level === "vague" ? 1 : 2);
+    assert.deepEqual(next.suggestions[0], draft);
+    assert.deepEqual(next.sections, state.sections);
+    assert.equal(getUserTechnicalSolution(next), text);
+  }
+  const previous = run(state, "vague");
+  const failed = run(previous, undefined, [{ section: "technicalSolution", severity: "warning", message: "问题检测工具暂未完成，HTTP 500" }]);
+  assert.deepEqual(failed.problemDetection, previous.problemDetection);
+  assert.ok(failed.solutionDetectionFailure);
+  assert.equal(failed.suggestions[1].content, patch.content);
+  assert.equal(run(failed, "partial").solutionDetectionFailure, undefined);
+  assert.deepEqual(run(state, "complete", [], text + "增加制动电机。").suggestions, [draft]);
+});
+
+test("核心方案复检即使返回其他章节的逐字引文，也不写入其他章节或替换其审查记录", () => {
+  const state = stateWithSolution();
+  const quote = "原有设备采用齿轮传动。";
+  state.sources.push({ id: "doc", label: "用户材料", text: quote });
+  state.backgroundProblemDetection = { text: quote, issues: ["待核实的背景问题"] };
+  state.questions = ["现有设备采用哪种传动方式？"];
+  state.suggestions = [{ section: "protectionPoints", content: "调速方式", reason: "已有建议" }];
+  const output = {
+    ...result([
+      { section: "techBackground", content: quote, sourceQuotes: [{ sourceId: "doc", quote }], reason: "材料提取" },
+      { section: "inventionName", content: "不应写入的名称", reason: "生成名称" },
+      { section: "beneficialEffects", content: "不应出现的效果", reason: "优化效果" },
+      { section: "technicalSolution", content: polished, reason: "润色" },
+    ]),
+    backgroundProblemDetection: { text: "", issues: [] },
+    issues: [{ section: "techBackground", severity: "warning", message: "来自其他章节" }],
+  };
+  for (const solutionScope of ["text", "all"]) {
+    const next = stateSchema.parse(applyModelResult(state, output, command("optimize-solution", { solutionScope })));
+    for (const key of ["sections", "sources", "questions", "backgroundProblemDetection", "lockedSections"])
+      assert.deepEqual(next[key], state[key]);
+    assert.equal(next.issues.some(item => item.message === "来自其他章节"), false);
+    assert.deepEqual(next.suggestions.filter(item => item.section !== "technicalSolution"), state.suggestions);
+    assert.equal(next.suggestions.at(-1).content, polished);
+  }
+});
+
 test("其他章节优化即使返回可定位的不同方案引文也不能覆盖已导入的技术方案", () => {
   const state = stateWithChapters();
   const alternate = original.replace("水泵", "风扇");
@@ -326,7 +386,20 @@ test("主智能体仅编排工具，缺少用户方案时停止，正文全部�
   const calls = [];
   let receivedImageAssets;
   let primaryCalls = 0;
+  const assessments = [];
+  const chapterReview = loadMocked("../../src/modules/disclosure/server/chapter-review.ts", {
+    "./services/problem-detection/service": {
+      assessSolutionCompleteness: async text => {
+        assessments.push(text);
+        if (text === "评估超时") throw new Error("timeout");
+        return text === "提升效率"
+          ? { level: "vague", reason: "只有效果。", missingItems: ["采用了什么做法？"] }
+          : { level: "complete", reason: "已说明具体做法。", missingItems: [] };
+      },
+    },
+  });
   const tools = loadMocked("../../src/modules/disclosure/server/tools/disclosure-tools.ts", {
+    "../chapter-review": chapterReview,
     "@mastra/core/tools": {
       createTool(options) {
         return options;
@@ -374,7 +447,8 @@ test("主智能体仅编排工具，缺少用户方案时停止，正文全部�
             reason: "工具返回",
           });
         if (feature === "benefits" || feature === "protection") {
-          assert.ok(
+          assert.equal(next.chapterReview.completeness.level, "complete");
+          if (input.command.action === "draft") assert.ok(
             next.patches.some(
               (patch) =>
                 patch.section === "techBackground" &&
@@ -449,7 +523,7 @@ test("主智能体仅编排工具，缺少用户方案时停止，正文全部�
       response.sections.technicalSolution,
       state.sections.technicalSolution,
     );
-    assert.match(response.messages.at(-1).text, /未找到|空泛/);
+    assert.match(response.messages.at(-1).text, /未找到|补充具体做法/);
   }
   assert.deepEqual(calls, ["materials", "materials"]);
   calls.length = 0;
@@ -559,6 +633,28 @@ test("主智能体仅编排工具，缺少用户方案时停止，正文全部�
   assert.deepEqual(plannedImages.imageAssets, imageInput);
   await steps["execute-disclosure-tools"].execute({ inputData: plannedImages });
   assert.deepEqual(receivedImageAssets, imageInput);
+  assessments.length = calls.length = 0;
+  const short = "棘爪与棘轮啮合，限制卷筒反转。";
+  const both = await run(stateWithSolution(short), command("generate-benefits"));
+  assert.deepEqual(calls, ["benefits", "protection"]);
+  assert.deepEqual(assessments, [short]);
+  assert.equal(both.suggestions.length, 2);
+  for (const section of ["beneficialEffects", "protectionPoints"]) {
+    const one = await run(both, command("revise", { section }));
+    assert.equal(one.suggestions.length, 2);
+  }
+  assert.deepEqual(calls, ["benefits", "protection", "benefits", "protection"]);
+  assert.deepEqual(assessments, [short]);
+  calls.length = 0;
+  const vague = await run(stateWithSolution("提升效率"), command("generate-benefits"));
+  await run(vague, command("revise", { section: "beneficialEffects" }));
+  const timeout = await run(stateWithSolution("评估超时"), command("generate-benefits"));
+  assert.match(timeout.messages.at(-1).text, /超时.*重试/);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(assessments, [short, "提升效率", "评估超时"]);
+  await run(stateWithSolution(short), command("generate-background"));
+  assert.deepEqual(calls, ["background"]);
+  assert.equal(assessments.length, 3);
 });
 
 test("五步保存允许短方案及图片警告继续，返回修改只保留既有章节", () => {
@@ -1279,12 +1375,15 @@ test("普通与流式优化在完整校验之前均不输出新增技术内容",
   );
   await assert.rejects(
     service.optimizeProposalText({
-      text: "提升效率",
+      text: "待补充",
       optimizationType: "detailed",
     }),
-    /空泛/,
+    /请填写技术方案正文/,
   );
   assert.equal(calls, 0);
+  // 基础校验允许短句交给全文检测，模型补写的实现手段仍不得进入输出。
+  assert.equal(await service.optimizeProposalText({ text: "提升效率", optimizationType: "standard" }), "提升效率");
+  assert.equal(calls, 1);
   assert.equal(
     await service.optimizeProposalText({
       text: original,
@@ -1439,6 +1538,13 @@ test("采纳入口拒绝旧建议中的新技术，手工编辑才会记录新�
     command("edit", { section: "technicalSolution", content: revised }),
   );
   assert.equal(getUserTechnicalSolution(stored), revised);
+  stored = stateWithSolution("棘爪啮合。然后，卷筒止转。");
+  const before = stored.sections.technicalSolution;
+  const after = before.replace("然后", "随后");
+  stored.suggestions = [{ section: "technicalSolution", content: after, reason: "衔接" }];
+  await executeDisclosure("user", "test", command("accept", { section: "technicalSolution" }));
+  assert.equal(stored.sections.technicalSolution, after);
+  assert.equal(getUserTechnicalSolution(stored), before);
 });
 
 test("带附表的章节提取后保留正文和各章原表，不生成含标记的伪优化建议", async () => {

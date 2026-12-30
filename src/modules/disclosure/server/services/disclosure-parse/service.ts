@@ -11,7 +11,6 @@ import AdmZip from "adm-zip";
 import mammoth from "mammoth";
 import { z } from "zod";
 import {
-  deepSeekJsonModelKwargs,
   usesPromptJson,
 } from "@/infrastructure/ai/structured-output";
 import { createHash } from "node:crypto";
@@ -94,12 +93,6 @@ function toIpcList(value: unknown) {
     })
     .filter((item) => item.code)
     .slice(0, 6);
-}
-
-function detectPrimaryLanguage(text: string): "中文" | "英文" {
-  const chineseCharacters = (text.match(/[\u3400-\u9fff]/g) || []).length;
-  const latinCharacters = (text.match(/[A-Za-z]/g) || []).length;
-  return chineseCharacters >= latinCharacters ? "中文" : "英文";
 }
 
 function extractContentText(content: unknown): string {

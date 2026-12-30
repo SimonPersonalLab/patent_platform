@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { workspaceDraftSchema, type WorkspaceDraft } from "../domain/workspace-draft";
 
 type PendingDraft = { conversationId: string; draft: WorkspaceDraft };
@@ -29,7 +29,7 @@ export function useWorkspaceDraft() {
     last: "", writing: null as Promise<boolean> | null,
   });
   const session = useRef(makeSession());
-  const flush = async (): Promise<boolean> => {
+  const flush = useCallback(async function flush(): Promise<boolean> {
     clearTimeout(timer.current);
     const current = session.current;
     if (current.writing) {
@@ -63,7 +63,7 @@ export function useWorkspaceDraft() {
       } finally { current.writing = null; current.sending = null; }
     })();
     return current.writing;
-  };
+  }, []);
   useEffect(() => {
     const save = () => {
       const { pending, sending, revision } = session.current;
@@ -85,8 +85,8 @@ export function useWorkspaceDraft() {
       document.removeEventListener("visibilitychange", hide);
       save();
     };
-  }, []);
-  return {
+  }, [flush]);
+  return useMemo(() => ({
     error, flush,
     reset(revision: number, saved?: WorkspaceDraft) {
       clearTimeout(timer.current);
@@ -103,5 +103,5 @@ export function useWorkspaceDraft() {
       clearTimeout(timer.current);
       timer.current = setTimeout(() => void flush(), 350);
     },
-  };
+  }), [error, flush]);
 }

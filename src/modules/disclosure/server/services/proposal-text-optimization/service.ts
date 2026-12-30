@@ -1,4 +1,5 @@
-import { modelTimeout, slowModelProfile } from "@/infrastructure/ai/runtime-config";
+import { textModelTimeoutMs } from "@/infrastructure/ai/runtime-config";
+import { runSolutionModel, solutionDeadline } from "../../solution-retry";
 import { compatibleModelFetch } from "@/infrastructure/ai/structured-output";
 import { ChatPromptTemplate } from "@langchain/core/prompts";
 import { RunnableSequence } from "@langchain/core/runnables";
@@ -7,7 +8,7 @@ import { ChatOpenAI } from "@langchain/openai";
 import { CallbackHandler } from "@langfuse/langchain";
 import { formatOptimizedText } from "@/modules/disclosure/domain/optimized-text-format";
 import {
-  inspectTechnicalSolution,
+  inspectSolutionInput,
   isTechnicalSolutionPolish,
   TechnicalSolutionPolicyError,
 } from "@/modules/disclosure/domain/technical-solution-policy";
@@ -46,8 +47,8 @@ const model = new ChatOpenAI({
   configuration: { fetch: compatibleModelFetch(undefined, { scope: "text", model: process.env.OPENAI_CHAT_MODEL, baseURL: process.env.OPENAI_BASE_URL }),
     baseURL: process.env.OPENAI_BASE_URL, // 使用统一的 OPENAI_BASE_URL
   },
-  timeout: modelTimeout("AI_TEXT_TIMEOUT_MS", 120000, 300000), // 120秒超时
-  maxRetries: slowModelProfile() ? 0 : 1,
+  timeout: textModelTimeoutMs(),
+  maxRetries: 0,
   streaming: true,
 });
 
@@ -95,25 +96,20 @@ export async function optimizeProposalText(params: {
   previousText?: string;
   followingText?: string;
   tableData?: string;
-}): Promise<string> {
+}, deadline = solutionDeadline()): Promise<string> {
   const { text, previousText = "", followingText = "" } = params;
-  const assessment = inspectTechnicalSolution(text);
-  if (!assessment.ready && (!text.trim() ||
-    !inspectTechnicalSolution([previousText, text, followingText].join("\n")).ready))
-    throw new TechnicalSolutionPolicyError(assessment.message);
-  try {
-    const result = formatOptimizedText(await proposalOptimizationChain.invoke({ text, previousText, followingText: params.tableData ? followingText + "\n附表\n" + params.tableData : followingText }, {
-      callbacks: [langfuseHandler],
-    }));
-    if (isTechnicalSolutionPolish(params.text, result)) return result;
-
-    // 越界输出不参与排版，直接从用户原文恢复段落。
-    return formatOptimizedText(params.text);
-  } catch (error) {
-    if (error instanceof TechnicalSolutionPolicyError) throw error;
-    console.error("技术方案优化时发生错误:", error);
-    throw new Error("技术方案语言和格式优化暂未完成，原文未修改");
-  }
+  const assessment = inspectSolutionInput(text);
+  if (!assessment.ready) throw new TechnicalSolutionPolicyError(assessment.message);
+  const result = await runSolutionModel(async signal => {
+    const output = await proposalOptimizationChain.invoke({
+      text, previousText, followingText: params.tableData ? followingText + "\n附表\n" + params.tableData : followingText,
+    }, { callbacks: [langfuseHandler], signal });
+    if (typeof output !== "string" || !output.trim())
+      throw Object.assign(new Error("语言优化返回格式错误"), { name: "SolutionFormatError" });
+    return formatOptimizedText(output);
+  }, textModelTimeoutMs(), deadline);
+  // 越界输出不参与排版，直接从用户原文恢复段落。
+  return isTechnicalSolutionPolish(text, result) ? result : formatOptimizedText(text);
 }
 
 export { proposalOptimizationChain };

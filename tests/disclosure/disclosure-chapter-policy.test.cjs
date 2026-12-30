@@ -36,6 +36,8 @@ const command = (action, extra = {}) => ({
   ...extra,
 });
 const result = (patches) => ({
+  ...(patches.some(patch => ["beneficialEffects", "protectionPoints"].includes(patch.section)) &&
+    { chapterReview: { completeness: { level: "complete", reason: "已说明温度控制方式。", missingItems: [] } } }),
   facts: [],
   questions: [],
   issues: [],
@@ -115,15 +117,21 @@ test("有益效果和保护点的生成、复核使用普通聊天协议并保�
   }
 });
 
-test("章节为空时可由核心方案生成参考初稿，核心方案空泛时仍不调用模型", async () => {
+test("章节撰写保留专业短句并检查占位符，不再用词表否决已评估方案", async () => {
   const tool = loadOptimizer();
   tool.queue.push({approved:true,issues:[],paragraphs:[{text:"按电池温度调节泵速，可改善温度控制。"}]},{blockingIssues:[],onlyCosmetic:true});
   assert.equal(await tool.optimizeDisclosureSection({...input,userDraft:""}), "按电池温度调节泵速，可改善温度控制。");
   await assert.rejects(
-    tool.optimizeDisclosureSection({ ...input, technicalSolution: "提升效率" }),
-    /空泛/,
+    tool.optimizeDisclosureSection({ ...input, technicalSolution: "待补充" }),
+    /请填写技术方案正文/,
   );
   assert.equal(tool.calls(), 2);
+  const text = "棘爪与棘轮啮合有助于防止卷筒反转。";
+  tool.queue.push({approved:true,issues:[],paragraphs:[{text}]},{blockingIssues:[]});
+  assert.equal(await tool.optimizeDisclosureSection({
+    ...input, userDraft: "", technicalSolution: "棘爪与棘轮啮合，限制卷筒反转。",
+  }), text);
+  assert.equal(tool.calls(), 4);
 });
 test("只有核心方案时三个栏目都可生成初稿，候选稿经复核后进入建议", async () => {
   for (const section of ["techBackground", "beneficialEffects", "protectionPoints"]) {

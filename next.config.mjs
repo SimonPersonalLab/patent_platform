@@ -18,10 +18,21 @@ const nextConfig = {
   serverExternalPackages: ["pdf-parse", "pdfjs-dist", "@napi-rs/canvas"],
   outputFileTracingIncludes: {
     "/*": [
-      "./node_modules/pdf-parse/**/*",
-      "./node_modules/pdfjs-dist/**/*",
-      "./node_modules/.pnpm/@napi-rs+canvas@*/node_modules/@napi-rs/canvas/**/*",
-      "./node_modules/.pnpm/@napi-rs+canvas-win32-x64-msvc@*/**/*",
+      // 服务端只用 Node 入口和 PDF.js legacy 构建，保留字体、字符映射和解码资源。
+      "./node_modules/pdf-parse/package.json",
+      "./node_modules/pdf-parse/dist/pdf-parse/cjs/*.cjs",
+      "./node_modules/pdf-parse/dist/pdf-parse/cjs/pdf.worker.mjs",
+      "./node_modules/pdf-parse/dist/pdf-parse/esm/**/*.js",
+      "./node_modules/pdfjs-dist/package.json",
+      "./node_modules/pdfjs-dist/legacy/build/pdf.mjs",
+      "./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs",
+      "./node_modules/pdfjs-dist/cmaps/**/*",
+      "./node_modules/pdfjs-dist/standard_fonts/**/*",
+      "./node_modules/pdfjs-dist/wasm/**/*",
+      "./node_modules/pdfjs-dist/iccs/**/*",
+      // 保留 pdfjs-dist 可解析的入口和当前安装平台的原生绑定（含 Alpine musl）。
+      "./node_modules/@napi-rs/canvas/**/*",
+      "./node_modules/@napi-rs/canvas-*/**/*",
       "./node_modules/sharp/**/*",
       "./node_modules/.pnpm/@img+sharp-win32-x64@*/**/*",
       // Smithy 的协议子路径由 exports 选择，迁移包需保留完整实现。
@@ -30,7 +41,10 @@ const nextConfig = {
     "/api/patents/*/export": ["./assets/fonts/NotoSerifSC-Regular.ttf"],
   },
   outputFileTracingExcludes: {
-    "/*": ["./logs/**", "./output/**"],
+    "/*": [
+      "./logs/**", "./output/**", "./tests/**", "./tests-ui/**", "./docs/**", "./*.docx", "./*.xlsx",
+      "./src/**/*.ts", "./src/**/*.tsx",
+    ],
   },
   images: {
     unoptimized: true,

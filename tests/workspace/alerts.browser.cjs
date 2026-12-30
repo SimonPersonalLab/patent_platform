@@ -108,6 +108,8 @@ test("多条提醒纵向排列，重复提醒合并，展开和关闭后自动�
   page.setDefaultTimeout(8000);
   const toasts = page.locator("[data-sonner-toast]");
   const stack = page.locator("[data-sonner-toaster]");
+  let confirmation = false;
+  let issues = ["权利要求甲", "权利要求乙", "权利要求乙"];
   const checkLayout = async count => {
     await page.waitForFunction(n => document.querySelectorAll('[data-sonner-toast][data-mounted=true]').length === n, count);
     const boxes = await toasts.evaluateAll(nodes => nodes.map(el => {
@@ -128,7 +130,10 @@ test("多条提醒纵向排列，重复提醒合并，展开和关闭后自动�
         id: "notice", workflowRunId: "r", conversationId: "notice", currentStage: "classification-review",
         status: "awaiting_approval", pendingApproval: { kind: "classification-review", data: [] },
         state: { disclosure: { technicalSolution: "电池冷却结构" }, classifications: [],
-          generatedFormula: "电池 AND 冷却", claimParseIssues: ["权利要求甲", "权利要求乙", "权利要求乙"],
+          generatedFormula: "电池 AND 冷却", claimParseIssues: issues,
+          agentTargetClassifications: confirmation
+            ? { method: "ABC", evidenceOnly: true, outputs: [], pendingParts: [{ id: "P1", reason: "需要核对", featureIds: ["F1"] }] }
+            : undefined,
           retrievalWarnings: ["检索范围有待确认", "多项条件待核对".repeat(25)],
           excludedSearchPatents: [{id: "d1", title: "电池盖", reason: "该方案与待核对的特征没有技术关联。"}],
         },
@@ -148,6 +153,15 @@ test("多条提醒纵向排列，重复提醒合并，展开和关闭后自动�
   assert.ok(await stack.evaluate(el => el.scrollHeight > el.clientHeight && el.scrollWidth <= el.clientWidth));
   await toasts.nth(1).getByLabel("关闭提醒").click();
   await checkLayout(2);
+  confirmation = true;
+  await page.reload();
+  await stack.getByText("权利要求解析异常（2）").waitFor();
+  await checkLayout(3);
+  issues = [];
+  await page.reload();
+  await stack.getByText("检索待核对项（2）").waitFor();
+  await checkLayout(2);
+  assert.equal(await stack.getByText(/权利要求解析异常/).count(), 0);
   await page.goto("/report");
   await page.getByRole("tab", { name: "生成报告" }).click();
   const input = page.locator("#report-numbers");

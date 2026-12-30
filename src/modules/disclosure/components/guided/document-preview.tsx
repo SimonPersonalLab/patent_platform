@@ -15,6 +15,7 @@ export function DocumentPreview({ task }: { task: DisclosureTask | null }) {
     const image = task.state.images[index];
     return (
       <figure key={image.id} className="my-3">
+        {/* eslint-disable-next-line @next/next/no-img-element -- 附件由浏览器携带当前会话凭据直接加载。 */}
         <img
           src={`/api/agent/disclosures/${task.id}/assets/${image.id}`}
           alt={normalizeFigureName(image.caption) || `图${index + 1}`}

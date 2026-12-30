@@ -45,7 +45,7 @@ export default function ReportTemplateExportPage() {
     return `专利检索报告-测试-${dateStr}`;
   });
 
-  const [ipcList, setIPCList] = useState<IPCItem[]>([
+  const [ipcList] = useState<IPCItem[]>([
     { code: "G06F" },
     { code: "G06N" },
   ]);
@@ -53,7 +53,7 @@ export default function ReportTemplateExportPage() {
   const [generatedFormula, setGeneratedFormula] = useState(
     "(IPC=G06F OR IPC=G06N) AND (TI=人工智能 OR AB=人工智能 OR TI=机器学习 OR AB=机器学习)",
   );
-  const [searchResults, setSearchResults] = useState<PatentItem[]>([
+  const [searchResults] = useState<PatentItem[]>([
     {
       id: "1",
       title: "一种基于深度学习的图像识别方法",
@@ -89,8 +89,8 @@ export default function ReportTemplateExportPage() {
     },
   ]);
 
-  const [standardAdaptation, setStandardAdaptation] = useState(false);
-  const [vehicleApplication, setVehicleApplication] = useState(false);
+  const [standardAdaptation] = useState(false);
+  const [vehicleApplication] = useState(false);
   const [usageProspect, setUsageProspect] = useState<"高" | "低" | "无" | "">(
     "高",
   );

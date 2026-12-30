@@ -1,4 +1,4 @@
-import type { DisclosureState } from "../contracts";
+import type { ChapterReview, DisclosureState } from "../contracts";
 import { formatProblemFinding } from "./grounded-problems";
 import { reflowDisclosureProse } from "./prose-layout";
 
@@ -20,11 +20,32 @@ export function solutionTableIds(state: DisclosureState) {
 export function solutionDetectionStale(state: DisclosureState, text = state.sections.technicalSolution) {
   const previous = state.problemDetection;
   if (!previous) return false;
-  const oldText = previous.sections.technicalSolution;
+  return solutionChanged(state, text, previous.sections.technicalSolution, previous.tableIds);
+}
+
+function solutionChanged(state: DisclosureState, text: string, oldText: string, tableIds?: string[]) {
   if (oldText !== text && reflowDisclosureProse(oldText).text !== reflowDisclosureProse(text).text) return true;
-  if (!previous.tableIds) return false;
+  if (!tableIds) return false;
   const tables = solutionTableIds(state);
-  return previous.tableIds.length !== tables.length || previous.tableIds.some((id, index) => id !== tables[index]);
+  return tableIds.length !== tables.length || tableIds.some((id, index) => id !== tables[index]);
+}
+
+/** 同一版正文和附表共用一次评估。主动复检会清除旧的章节评估。 */
+export function currentChapterReview(state: DisclosureState, text = state.sections.technicalSolution): ChapterReview | undefined {
+  const saved = state.chapterReview;
+  if (saved && !solutionChanged(state, text, saved.text, saved.tableIds)) return saved.result;
+  if (!state.solutionDetectionFailure && state.problemDetection?.completeness && !solutionDetectionStale(state, text))
+    return { completeness: state.problemDetection.completeness };
+}
+
+export function chapterReviewDecision(review: ChapterReview) {
+  if ("error" in review) return { ready: false, message: review.error };
+  const { level, missingItems } = review.completeness;
+  if (level === "complete") return { ready: true, message: "" };
+  if (level === "partial") return {
+    ready: true, message: "核心技术方案部分完整，生成依据可能不充分，请核对建议。" + missingItems[0],
+  };
+  return { ready: false, message: "请先在核心技术方案中补充具体做法。" + missingItems.join(" ") };
 }
 
 /** 附图是否满足上次检测的要求，随当前图片变化，独立于正文检测清单。 */

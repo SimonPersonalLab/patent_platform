@@ -9,7 +9,6 @@ import {
   ChevronUp,
   FileText,
   Lightbulb,
-  Search,
   Sparkles,
   Target,
   Wrench,

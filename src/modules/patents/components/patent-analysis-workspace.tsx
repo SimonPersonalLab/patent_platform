@@ -10,6 +10,7 @@ import { Button } from "@/shared/ui/button";
 import { WorkflowSteps } from "@/shared/ui/workflow-steps";
 
 import { useEffect, useRef, useState } from "react";
+import { useEventCallback } from "@/shared/hooks/use-event-callback";
 import { toast } from "@/shared/ui/sonner";
 import { WorkspaceHeader } from "@/modules/workspace/components/workspace-header";
 import { PatentAnalysisForm, type AnalysisInput } from "./patent-analysis-form";
@@ -67,6 +68,7 @@ export function PatentAnalysisWorkspace({
   onBusyChange: (busy: boolean) => void;
 }) {
   const operation = useCancellableOperation();
+  const notifyRestored = useEventCallback(onSaved);
   const documentsRef = useRef<HTMLElement>(null);
   const [standaloneResult, setStandaloneResult] =
     useState<AnalysisPayload | null>(null);
@@ -234,7 +236,7 @@ export function PatentAnalysisWorkspace({
         }
         setRestoredInput(historyInput(data.job.data, data.job.items));
         applyJob(data.job);
-        if (!conversationId) onSaved(data.job.conversationId);
+        if (!conversationId) notifyRestored(data.job.conversationId);
       } catch (error) {
         if (controller.signal.aborted) return;
         const message =
@@ -246,7 +248,7 @@ export function PatentAnalysisWorkspace({
       }
     })();
     return () => controller.abort();
-  }, [conversationId, historyAttempt]);
+  }, [conversationId, historyAttempt, notifyRestored]);
 
   const startAnalysis = async (input: AnalysisInput) => {
     if (loading || retrying) return;

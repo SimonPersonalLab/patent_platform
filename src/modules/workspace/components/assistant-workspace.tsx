@@ -8,6 +8,7 @@ import type { Approval, Patent, Strategy } from "../contracts";
 import { EMPTY_SEARCH_MESSAGE } from "../../patent-search/domain/messages";
 import { v4 as uuidv4 } from "uuid";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { useEventCallback } from "@/shared/hooks/use-event-callback";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Layers } from "lucide-react";
 import { toast } from "@/shared/ui/sonner";
@@ -172,7 +173,7 @@ function AssistantWorkspaceContent({
     if (id) url.searchParams.set(key, id);
     else url.searchParams.delete(key);
     window.history.replaceState(window.history.state, "", url);
-  }, [initialWorkspace, reportOpen, selectedReportConversationId, activeReportConversationId]);
+  }, [initialWorkspace, requestedConversationId, reportOpen, selectedReportConversationId, activeReportConversationId]);
   const startingNewChat = useRef(false);
   const [chatSessionKey, setChatSessionKey] = useState(0);
   const [inlineTool, setInlineTool] = useState<
@@ -746,6 +747,9 @@ function AssistantWorkspaceContent({
     }
   };
 
+  const openRequestedChat = useEventCallback((id: string) => {
+    if (id !== conversationId) void handleSelectConversation(id);
+  });
   useEffect(() => {
     if (
       initialWorkspace === "analysis" ||
@@ -781,10 +785,8 @@ function AssistantWorkspaceContent({
       setInlineTool(null);
       return;
     }
-    if (!requestedConversationId || requestedConversationId === conversationId)
-      return;
-    void handleSelectConversation(requestedConversationId);
-  }, [initialWorkspace, requestedConversationId, requestedDisclosureTaskId]);
+    if (requestedConversationId) openRequestedChat(requestedConversationId);
+  }, [initialWorkspace, requestedConversationId, requestedDisclosureTaskId, openRequestedChat]);
 
   const openDisclosure = async (id?: string) => {
     if (workspaceRunning) return;

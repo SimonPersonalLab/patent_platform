@@ -1,5 +1,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
+const { realpathSync } = require("node:fs");
 const fs = require("node:fs/promises"), os = require("node:os"), path = require("node:path");
 const { createRequire } = require("node:module");
 const { pathToFileURL } = require("node:url");
@@ -44,8 +45,13 @@ test("目录别名和真实路径启动时均能解析映射的依赖", async ()
     await fs.writeFile(path.join(app, "private/index.js"), "module.exports = 'private'");
     await fs.symlink(app, alias, process.platform === "win32" ? "junction" : "dir");
     hooks = installPortableResolution(alias, [{ alias: "node_modules/portable-local-dep", target: "private" }]);
-    for (const dir of [alias, await fs.realpath(app)]) {
-      assert.equal(createRequire(path.join(dir, "server.js"))("portable-local-dep"), "private");
+    // Windows 运行器的临时目录可能同时存在短名和长名。两种入口都须使用同一映射。
+    const roots = new Set([alias, app, realpathSync(alias), realpathSync.native(alias), await fs.realpath(app)]);
+    for (const dir of roots) {
+      const req = createRequire(path.join(dir, "server.js"));
+      assert.equal(req("portable-local-dep"), "private", dir);
+      const outside = createRequire(path.join(dir + "-other", "server.js"));
+      assert.throws(() => outside("portable-local-dep"), { code: "MODULE_NOT_FOUND" });
     }
   } finally {
     hooks?.deregister();

@@ -4,6 +4,7 @@ import { isOperationAbort, useCancellableOperation } from "@/shared/hooks/use-ca
 
 import { withFormulaDefaults } from "../domain/report-keyword-formula";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useEventCallback } from "@/shared/hooks/use-event-callback";
 import { useRouter, useSearchParams } from "next/navigation";
 import type { SearchStrategy } from "@/modules/patent-search/contracts/agent";
 import { ReportSearchStart, PatentQueryForm, newSearchDraft, type ReportInputMode } from "./report-search-start";
@@ -23,7 +24,6 @@ import {
 } from "lucide-react";
 import { ClassificationTable } from "@/modules/report/components/classification-table";
 import { PatentQuickAnalysis } from "@/modules/patents/components/patent-quick-analysis";
-import type { FeatureMatchSummary } from "./report-feature-match-summary";
 import { readDisclosureFile, removeDisclosureFile, saveDisclosureFile } from "../client/disclosure-file-cache";
 import { validateDisclosureUpload } from "@/modules/report/domain/disclosure-upload";
 import type { ClassificationDecisionV2 } from "@/modules/report/contracts/classification-v2";
@@ -61,20 +61,6 @@ import { reportEvaluationFactsSchema, restoreReportEvaluationDraft } from "@/mod
 import { type SearchReference, checkpoint, formulaViews, initialResults, reportViews, searchViews, type ReportView, type WorkspaceDraft } from "../domain/workspace-draft";
 import { recoverWorkspaceDraft, useWorkspaceDraft } from "./use-workspace-draft";
 import { useEvaluationDraft } from "./use-evaluation-draft";
-
-type Patent = FeatureMatchSummary & {
-  id: string;
-  docNumber: string;
-  kind?: string;
-  title: string;
-  abstract: string;
-  pubDate: string;
-  applicant: string;
-  ipcCodes: string[];
-  retrievalRouteIds?: string[];
-  relevanceScore?: number;
-  source?: "database" | "uploaded";
-};
 
 type UploadedReference = {
   id: string;
@@ -321,7 +307,7 @@ export function ReportWorkspace({
   const savingFormula = report?.status === "active" && report.currentStage === "prepare-report-strategy" && !pending;
   const progressStage = formulaStage ?? (savingFormula && !error ? "save" : null);
 
-  const loadConversations = async (signal?: AbortSignal) => {
+  const loadConversations = useEventCallback(async (signal?: AbortSignal) => {
     // 历史列表刷新独立于业务操作，取消模型任务不能同时取消列表加载。
     const response = await fetch("/api/agent/conversations?summary=1", {
       signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]),
@@ -331,7 +317,7 @@ export function ReportWorkspace({
     if (signal?.aborted) return;
     setConversations(payload.items);
     onRefreshConversations?.();
-  };
+  });
 
   useEffect(() => {
     if (!active) return;
@@ -341,7 +327,7 @@ export function ReportWorkspace({
       setError(cause instanceof Error ? cause.message : "读取历史记录失败，请重试");
     });
     return () => controller.abort();
-  }, [active]);
+  }, [active, loadConversations]);
 
   useEffect(() => {
     onBusyChange?.(busy || savingFormula);
@@ -479,7 +465,8 @@ export function ReportWorkspace({
     else if (!ready && current.status !== "active") setChosenTool(output ? "report" : search ? "search" : "formula");
   }
 
-  useEffect(() => {
+  // 只在收到新的报告快照时还原表单，编辑草稿不应重新应用历史记录。
+  const applySnapshot = useEventCallback(() => {
     if (!report || applied === report) return;
     const history = restoring.current;
     restoring.current = null;
@@ -514,7 +501,8 @@ export function ReportWorkspace({
       }
       setChosenTool("report");
     }
-  }, [report]);
+  });
+  useEffect(() => { applySnapshot(); }, [report, applySnapshot]);
 
   const selectConversation = async (conversationId: string) => {
     const runningOperation = operation.begin();
@@ -551,7 +539,7 @@ export function ReportWorkspace({
     }
   };
 
-  useEffect(() => {
+  const openRequestedReport = useEventCallback(() => {
     if (
       !active ||
       !requestedConversationId ||
@@ -559,7 +547,8 @@ export function ReportWorkspace({
     )
       return;
     void selectConversation(requestedConversationId).finally(() => setInitialLoading(false));
-  }, [active, requestedConversationId, requestKey]);
+  });
+  useEffect(() => { openRequestedReport(); }, [active, requestedConversationId, requestKey, openRequestedReport]);
 
   const chooseDisclosure = (candidate?: File) => {
     if (!candidate) return;
@@ -961,6 +950,7 @@ export function ReportWorkspace({
     }
   };
 
+  const downloadApprovedReport = useEventCallback(exportReport);
   useEffect(() => {
     const id = downloadAfterApproval.current;
     if (!id) return;
@@ -971,19 +961,21 @@ export function ReportWorkspace({
     if (busy || report.status === "active") return;
     if (report.status === "completed" && analysis !== report) return;
     downloadAfterApproval.current = null;
-    if (report.status === "completed") void exportReport();
-  }, [active, report, analysis, busy]);
+    if (report.status === "completed") void downloadApprovedReport();
+  }, [active, report, analysis, busy, downloadApprovedReport]);
 
+  const { flush, reset, schedule } = workspaceSave;
+  const pollReport = operation.request;
   useEffect(() => {
-    if (!active) void workspaceSave.flush();
-  }, [active]);
+    if (!active) void flush();
+  }, [active, flush]);
   useEffect(() => {
     if (!active || busy || report?.status !== "active" || !activeConversationId) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     const refresh = async () => {
       try {
-        const response = await operation.request(`/api/agent/reports?conversationId=${encodeURIComponent(activeConversationId)}`, {
+        const response = await pollReport(`/api/agent/reports?conversationId=${encodeURIComponent(activeConversationId)}`, {
           signal: controller.signal,
           headers: {
             "x-report-poll": "1", "x-report-task": report.id,
@@ -1000,7 +992,7 @@ export function ReportWorkspace({
         if (response.ok && !controller.signal.aborted && (data.report?.status !== "active" || data.report?.pendingApproval)) {
           if (restoring.current && data.workspace) {
             const history = { ...data.workspace, file: restoring.current.file };
-            workspaceSave.reset(history.revision ?? 0, history.draft);
+            reset(history.revision ?? 0, history.draft);
             restoring.current = history;
           }
           setReport(data.report);
@@ -1014,7 +1006,7 @@ export function ReportWorkspace({
     };
     timer = setTimeout(refresh, 1000);
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [active, busy, report?.status, report?.id, activeConversationId, savingFormula]);
+  }, [active, busy, report?.status, report?.id, activeConversationId, savingFormula, pollReport, reset]);
   const resetToUpload = async (next?: ReportTool) => {
     if (!await workspaceSave.flush()) return;
     clearToolDrafts();
@@ -1196,7 +1188,7 @@ export function ReportWorkspace({
 
   useEffect(() => {
     if (!activeConversationId || !report || report !== applied || restoring.current || busy || !active) return;
-    workspaceSave.schedule(activeConversationId, {
+    schedule(activeConversationId, {
       tool, checkpoint: checkpoint(report),
       formula: {
         id: formulaTask?.id ?? null, view: formulaView, mode: inputMode, text: disclosureDraft, fileKey,
@@ -1214,7 +1206,7 @@ export function ReportWorkspace({
       },
     });
   }, [activeConversationId, report, applied, busy, active, tool, formulaTask, formulaView, inputMode, disclosureDraft, fileKey, keywordText,
-    strategy, featurePlan, confirmedFormula, formulaPreview, searchTask, searchView, grouped, queryDraft, selection, picked, favorites, resultView,
+    strategy, featurePlan, confirmedFormula, formulaPreview, previewMatches, schedule, searchTask, searchView, grouped, queryDraft, selection, picked, favorites, resultView,
     analysis, reportView, materialTask, materialIds, solutionEdit, numbers, publications, uploadedReferences, classifications, targetCategoryEdits, manualScopes, evaluation, conclusion]);
 
   // 每次检索独立保存。切换分组、选择子集或添加筛选条件均不改变检索方式。
@@ -1519,7 +1511,7 @@ export function ReportWorkspace({
                       <AlertMessage tone="warning">继续评估将生成不含对比文献的报告。</AlertMessage>
                     )}
                     {!state?.directReport && <ReportSearchGuidance plan={state?.retrievalPlan} warnings={state?.retrievalWarnings} />}
-                    {needsConfirmation && <ReportWarnings label="权利要求解析异常" messages={state?.claimParseIssues} />}
+                    <ReportWarnings label="权利要求解析异常" messages={state?.claimParseIssues} />
                     {analysis?.state?.classificationV2 && !hasManualScopes && <AlertMessage tone="warning">
                       <p>此记录来自旧版比对流程，可人工复核或重新比对。</p>
                       <Button type="button" variant="outline" disabled={controlsDisabled} onClick={() => void reanalyzeReferences()}>使用智能体重新核对</Button>

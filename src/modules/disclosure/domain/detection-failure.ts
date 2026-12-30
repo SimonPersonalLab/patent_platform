@@ -1,12 +1,15 @@
 /** 展示可操作的错误分类，不把模型正文、网络地址或凭证暴露到界面。 */
 export function detectionFailureReason(error:unknown):string {
-  let current=error as {name?:string;message?:string;status?:number;cause?:unknown;detail?:string;findingIndex?:number;field?:string}|undefined;
+  let current=error as {name?:string;message?:string;status?:number;statusCode?:number;cause?:unknown;detail?:string;findingIndex?:number;field?:string}|undefined;
   let text='',status=0;
   let validation:typeof current;
-  for(let i=0;current&&i<4;i++) {text+=` ${current.name||''} ${current.message||''}`;status=status||Number(current.status)||0;if(['ProblemDetectionValidationError','ProblemDetectionGroundingError'].includes(current.name||''))validation=current;current=current.cause as typeof current;}
+  for(let i=0;current&&i<4;i++) {text+=` ${current.name||''} ${current.message||''}`;status=status||Number(current.status||current.statusCode)||0;if(['ProblemDetectionValidationError','ProblemDetectionGroundingError'].includes(current.name||''))validation=current;current=current.cause as typeof current;}
   if(status===401||status===403)return '模型服务认证或权限校验失败';
   if(status===429)return '模型服务限流';
-  if(status===408||status===504||/timeout|timed.?out|超时/i.test(text))return '模型响应超时';
+  if(status===504)return '模型服务网关超时（HTTP 504）';
+  if(status>=500 && status<600)return `模型服务暂时不可用（HTTP ${status}）`;
+  if(status===408||/timeout|timed.?out|超时/i.test(text))return '模型响应超时';
+  if(/SolutionFormatError/.test(text))return '模型返回的内容缺失或格式不正确';
   if(status===404)return '模型服务返回HTTP 404，请核对实际接口和模型名称';
   if(status===400||status===422)return '模型请求参数不被服务支持';
   const item=Number.isInteger(validation?.findingIndex)&&validation!.findingIndex!>=0&&validation!.findingIndex!<12?`第${validation!.findingIndex!+1}条问题的`:'';

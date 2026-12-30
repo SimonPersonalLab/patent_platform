@@ -8,7 +8,7 @@ import type {
   ProblemDetectionResult,
 } from "./types";
 import { callStreamAPI, fileToBase64, detectImage } from "./service";
-import { inspectTechnicalSolution } from "@/modules/disclosure/domain/technical-solution-policy";
+import { inspectSolutionInput } from "@/modules/disclosure/domain/technical-solution-policy";
 
 export function useDisclosureWorkflow() {
   const [step, setStep] = useState<1 | 2 | 3 | 4 | 5>(1);
@@ -251,7 +251,7 @@ export function useDisclosureWorkflow() {
       toast.error("请先输入要优化的内容");
       return false;
     }
-    const assessment = inspectTechnicalSolution(block.content);
+    const assessment = inspectSolutionInput(block.content);
     if (!assessment.ready) {
       toast.error(assessment.message);
       return false;

@@ -26,10 +26,6 @@ import {
 } from "@/shared/ui/pagination";
 import {
   Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
-  CardDescription,
 } from "@/shared/ui/card";
 import { Button } from "@/shared/ui/button";
 import { Input } from "@/shared/ui/input";
@@ -62,7 +58,7 @@ import {
   AlertDialogTitle,
 } from "@/shared/ui/alert-dialog";
 import { Plus, Search, RefreshCw, X, Edit, Trash2, Copy } from "lucide-react";
-import { useState, useEffect, Suspense } from "react";
+import { useState, useCallback, useEffect, Suspense } from "react";
 import { toast } from "sonner";
 import { useRouter, useSearchParams } from "next/navigation";
 
@@ -102,7 +98,7 @@ function IPCPageContent() {
     setSearchCode(codeParam);
   }, [pageSizeParam, codeParam]);
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     setLoading(true);
     try {
       setIsSemanticSearch(false);
@@ -115,11 +111,11 @@ function IPCPageContent() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [page, pageSizeParam, codeParam]);
 
   useEffect(() => {
     loadData();
-  }, [page, pageSizeParam, codeParam]);
+  }, [loadData]);
 
   const updateUrl = (newPage: number, newPageSize: number, newCode: string) => {
     const params = new URLSearchParams();

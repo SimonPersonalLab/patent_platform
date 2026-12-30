@@ -17,6 +17,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { Client } from "pg";
 
 const root = process.cwd();
+const standalone = process.argv.includes("--standalone");
+const realModel = standalone && process.argv.includes("--real-model");
+const runtime = standalone && process.argv.includes("--runtime");
+if (runtime && (!process.env.PATENT_QA_RUNTIME || realModel))
+  throw new Error("--runtime 需要指定解压目录 PATENT_QA_RUNTIME，仅支持本机模拟验收");
 if (existsSync(".env")) process.loadEnvFile(".env");
 const env = process.env;
 const id = "patent_qa_" + randomBytes(7).toString("hex");
@@ -42,11 +47,13 @@ const scratch = mkdtempSync(join(tmpdir(), "patent-database-qa-"));
 let server;
 let runner;
 let serverExit;
+let vision;
 let created = false;
 let active = true;
 const signal = new AbortController();
 const logPath = resolve(
-  env.PATENT_QA_SERVER_LOG || "output/database-qa/isolated-server.log",
+  env.PATENT_QA_SERVER_LOG || (realModel ? "output/database-qa/real-model.log" :
+    standalone ? "output/database-qa/standalone.log" : "output/database-qa/isolated-server.log"),
 );
 console.log("隔离实例日志", logPath);
 mkdirSync(dirname(logPath), { recursive: true });
@@ -82,30 +89,18 @@ try {
   await db.connect();
   await db.query('CREATE DATABASE "' + id + '"');
   created = true;
-  for (const entry of [
-    "app",
-    "src",
-    "tests-ui",
-    "public",
-    "assets",
-    "instrumentation.ts",
-    "package.json",
-    "pnpm-lock.yaml",
-    "tsconfig.json",
-    "postcss.config.mjs",
-    "next.config.mjs",
-  ]) {
-    cpSync(join(root, entry), join(scratch, entry), { recursive: true });
+  if (standalone) {
+    const { stageRelease, stageRuntime, mockVision } = await import("./standalone.mjs");
+    if (runtime) stageRuntime(env.PATENT_QA_RUNTIME, scratch);
+    else stageRelease(scratch);
+    vision = realModel ? await (await import("./model-gateway.mjs")).modelGateway(env) : await mockVision();
+  } else {
+    stageDevelopment();
   }
-  symlinkSync(
-    join(root, "node_modules"),
-    join(scratch, "node_modules"),
-    "junction",
-  );
   const port = await freePort();
   const url = "http://127.0.0.1:" + port;
   const settings = Object.fromEntries(
-    Object.entries(env).filter(([name]) =>
+    Object.entries(env).filter(([name]) => realModel || runtime ? /^(PATH|TMPDIR|TEMP|TMP|SystemRoot)$/i.test(name) :
       /^(CNIPA_PG_|MINIO_|OPENSEARCH_|REDIS_URL$|IPC_REDIS_KEY$|PATH$|TMPDIR$|SystemRoot$)/.test(
         name,
       ),
@@ -114,7 +109,7 @@ try {
   const modelPort = await freePort();
   Object.assign(settings, {
     MASTRA_DATABASE_URL: database.toString(),
-    NODE_ENV: "development",
+    NODE_ENV: standalone ? "production" : "development",
     NEXT_TELEMETRY_DISABLED: "1",
     ANONYMOUS_COOKIE_SECURE: "false",
     PATENT_VECTOR_SEARCH_ENABLED: "false",
@@ -123,9 +118,16 @@ try {
     OPENAI_CHAT_MODEL: "test",
     OPENAI_BASE_URL: "http://127.0.0.1:" + modelPort + "/v1",
   });
+  if (standalone) Object.assign(settings, {
+    HOSTNAME: "127.0.0.1", PORT: String(port),
+    ...(realModel ? vision.settings : {
+      OPENAI_VISION_URL: "http://127.0.0.1:" + vision.address().port + "/v1",
+      OPENAI_VISION_MODEL: "test-vision", OPENAI_VISION_API_KEY: "local-test",
+    }),
+  });
   server = spawn(
     process.execPath,
-    [
+    standalone ? ["server.js"] : [
       join(root, "node_modules/next/dist/bin/next"),
       "dev",
       "--webpack",
@@ -161,16 +163,39 @@ try {
     await delay(500, undefined, { signal: signal.signal });
   }
   if (!ready) throw new Error("隔离应用未就绪，请查看隔离实例日志");
+  let textCalls;
+  if (standalone) {
+    const { checkUploads } = await import("./standalone.mjs");
+    await checkUploads(url, vision, realModel ? 140000 : 30000);
+    if (realModel) {
+      const { checkSearchModels } = await import("./model-gateway.mjs");
+      await checkSearchModels(url, vision);
+      textCalls = vision.textCalls;
+    }
+  }
   runner = spawn(
     process.execPath,
-    [
+    realModel ? [
+      "--test", "--test-timeout=600000", "--test-name-pattern=^真实模型与文件",
+      "tests/disclosure/disclosure-agent.test.cjs",
+    ] : standalone ? [
+      "--test", "--test-concurrency=2", "--test-timeout=150000",
+      "tests/disclosure/disclosure-agent.test.cjs",
+      "tests/disclosure/disclosure-history-title.test.cjs",
+      ...(process.argv.includes("--browser") ? ["tests/**/*.browser.cjs"] : []),
+    ] : [
       join(root, "tools/database-qa/run.mjs"),
       "--isolated-writes",
       ...process.argv.slice(2),
     ],
     {
       cwd: root,
-      env: {
+      env: realModel ? {
+        PATH: env.PATH, SystemRoot: env.SystemRoot, DISCLOSURE_TEST_URL: url, DISCLOSURE_MODEL_TEST: "1",
+      } : standalone ? {
+        ...env, REPORT_TEST_BASE_URL: url, PATENT_TEST_BASE_URL: url, DISCLOSURE_TEST_URL: url, PATENT_TEST_STANDALONE: "1",
+        DISCLOSURE_TITLE_DB_TEST: "1", MASTRA_DATABASE_URL: database.toString(), DISCLOSURE_MODEL_TEST: "",
+      } : {
         ...env,
         PATENT_QA_ISOLATED_APP_URL: url,
         PATENT_QA_AGENT_DATABASE_URL: database.toString(),
@@ -179,10 +204,13 @@ try {
     },
   );
   process.exitCode = (await closed(runner)) ?? 1;
+  if (realModel && !process.exitCode && vision.textCalls <= textCalls)
+    throw new Error("交底书流程未调用真实文字模型");
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;
 } finally {
+  vision?.close();
   stopServer();
   await serverExit?.catch(() => {});
   try {
@@ -196,6 +224,29 @@ try {
     rmSync(scratch, { recursive: true, force: true });
     for (const name of cleanupSignals) process.removeListener(name, interrupt);
   }
+}
+
+function stageDevelopment() {
+  for (const entry of [
+    "app",
+    "src",
+    "tests-ui",
+    "public",
+    "assets",
+    "instrumentation.ts",
+    "package.json",
+    "pnpm-lock.yaml",
+    "tsconfig.json",
+    "postcss.config.mjs",
+    "next.config.mjs",
+  ]) {
+    cpSync(join(root, entry), join(scratch, entry), { recursive: true });
+  }
+  symlinkSync(
+    join(root, "node_modules"),
+    join(scratch, "node_modules"),
+    "junction",
+  );
 }
 
 function stopServer() {

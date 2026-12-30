@@ -1,0 +1,72 @@
+name: Platform regression
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  NEXT_TELEMETRY_DISABLED: "1"
+
+jobs:
+  regression:
+    name: Regression (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm test
+      - name: macOS production build
+        if: runner.os == 'macOS'
+        run: pnpm build
+      - name: Linux production container and API tests
+        if: runner.os == 'Linux'
+        run: pnpm test:docker
+      - uses: actions/setup-python@v5
+        if: runner.os == 'Windows'
+        with:
+          python-version: "3.12"
+      - name: Windows production build and runtime checks
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $dir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'patent-qa')
+          # 打包脚本会改写 TEMP 和 TMP，使用子进程以免影响随后的解压、数据库及应用启动。
+          pwsh -NoProfile -File ./tools/portable-runtime/package-windows.ps1 -Mode RuntimeUpdate -OutputDirectory $dir.FullName
+          $archive = Get-ChildItem $dir -Recurse -Filter '*.tar' | Select-Object -First 1
+          $expected = (Get-Content ($archive.FullName + '.sha256.txt') -Raw).Split(' ')[0]
+          if ((Get-FileHash $archive.FullName).Hash -ne $expected) { throw 'Package checksum mismatch' }
+          $env:PATENT_QA_RUNTIME = (New-Item -ItemType Directory -Path (Join-Path $dir 'runtime')).FullName
+          python -m tarfile -e $archive.FullName $env:PATENT_QA_RUNTIME --filter data
+          $pg = Get-ChildItem "$env:ProgramFiles\PostgreSQL\*\bin\initdb.exe" |
+              Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$pg) { throw 'Missing PostgreSQL tools' }
+          $data = Join-Path $dir 'db'
+          $ctl = Join-Path $pg.DirectoryName 'pg_ctl.exe'
+          & $pg.FullName -D $data -U patent_test -A trust --encoding=UTF8 --no-locale
+          try {
+            & $ctl -D $data -l (Join-Path $dir 'postgres.log') -o '-h 127.0.0.1 -p 45483' -w start
+            $env:MASTRA_DATABASE_URL = 'postgresql://patent_test@127.0.0.1:45483/postgres'
+            pnpm test:standalone --runtime
+          } finally {
+            & $ctl -D $data -m fast -w stop
+          }

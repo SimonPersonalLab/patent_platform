@@ -88,6 +88,19 @@ export function applyExtractedUserSolution(
   };
 }
 
+/** 核心方案的检测与校对只过滤明显无效的输入。短句、缩写和专业术语交给全文检测。 */
+export function inspectSolutionInput(text: string) {
+  const compact = text.normalize("NFKC").replace(/[\s\p{Cf}]/gu, "");
+  const valid = /[\p{L}\p{N}]/u.test(compact) &&
+    !/^(?:待补充|待填写|待完善|未填写|暂无|此处填写|请输入技术方案|TODO|TBD|N\/A|XXX+)[。.!！…]*$/i.test(compact) &&
+    !/^(.)\1{5,}$/u.test(compact);
+  return {
+    ready: valid,
+    message: valid ? "" : "请填写技术方案正文，说明要解决的问题和具体做法。",
+  };
+}
+
+/** 兼容旧版背景撰写的依据检查。材料提取和方案完整度评估均不使用该词表。 */
 export function inspectTechnicalSolution(text: string) {
   const content = text.trim();
   if (!content)

@@ -24,22 +24,26 @@ const { z } = require("zod");
 const writingFlow = require("../../src/modules/disclosure/domain/writing-flow.ts");
 test("进入最后一步自动核查，保存期间等待，同一内容不重复核查", async () => {
   const source = ts.createSourceFile("workspace.tsx", fs.readFileSync("src/modules/disclosure/components/disclosure-guided-workspace.tsx", "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  let effect;
+  let effect, checkLogic;
   const find = node => {
+    if (ts.isVariableDeclaration(node) && node.name.getText(source) === "checkLogic")
+      checkLogic = node.initializer.getText(source);
     if (ts.isCallExpression(node) && node.expression.getText(source) === "useEffect" && node.arguments[0]?.getText(source).includes("const key = logicCheckKey")) effect = node.arguments[0].getText(source);
     ts.forEachChild(node, find);
   };
   find(source);
   assert.ok(effect);
+  assert.ok(checkLogic);
   const pending = deferred();
   const calls = [];
   const context = vm.createContext({ step: 4, task: {id:"task"}, working:false, saving:true, dirty:false,
     inFlight:{current:false},logicCheck:null,logicCheckKey:"task:content",materialPending:false,
     setLogicCheck(value) { context.logicCheck = typeof value === "function" ? value(context.logicCheck) : value; },
-    run: action => { calls.push("run"); return pending.promise; },
-    post:()=>{},
+    useEventCallback: callback => callback,
+    run: action => action(context.task),
+    post: (task, input) => { calls.push([task.id, input.action]); return pending.promise; },
   });
-  vm.runInContext(ts.transpileModule(`globalThis.effect = ${effect}`, {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,context);
+  vm.runInContext(ts.transpileModule(`const checkLogic = ${checkLogic}; globalThis.effect = ${effect}`, {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText,context);
   context.effect();
   assert.equal(calls.length,0);
   context.saving=false;
@@ -48,7 +52,7 @@ test("进入最后一步自动核查，保存期间等待，同一内容不重�
   assert.equal(calls.length,0);
   context.materialPending=false;
   context.effect();
-  assert.equal(calls.length,1);
+  assert.deepEqual(calls, [["task", "check"]]);
   assert.equal(context.logicCheck.status,"running");
   context.effect();
   assert.equal(calls.length,1);
@@ -206,6 +210,7 @@ test(
             if (index === 0) {
               next.reply = "问题已检测";
               next.figureRequirements = [{ type: "flowchart", quote: original }];
+              next.solutionCompleteness = { level: "complete", reason: "已说明温差与调速的关系。", missingItems: [] };
             }
             if (index === 1)
               next.imageChecks = [
@@ -277,7 +282,24 @@ test(
     assert.equal(output.patches.length, 1);
     assert.equal(output.reply, "已提供优化建议");
     assert.deepEqual(output.figureRequirements, [{ type: "flowchart", quote: original }]);
+    assert.equal(output.solutionCompleteness.level, "complete");
     assert.equal(state.sections.technicalSolution, original);
+    const retry = () => steps["execute-disclosure-tools"].execute({
+      inputData: { state, command: command("optimize-solution"),
+        plan: { requiresSolution: false, tools: ["polishDisclosureSolutionTool", "detectDisclosureProblemsTool"] } },
+    });
+    const detection = tools.detectDisclosureProblemsTool;
+    const fail = tool(async () => { throw Object.assign(new Error("sensitive"), { status: 500 }); });
+    tools.detectDisclosureProblemsTool = fail;
+    const polished = (await retry()).result;
+    assert.equal(polished.patches.length, 1);
+    assert.match(polished.issues.at(-1).message, /问题检测工具暂未完成.*500/);
+    tools.detectDisclosureProblemsTool = detection;
+    tools.polishDisclosureSolutionTool = fail;
+    const detected = (await retry()).result;
+    assert.equal(detected.solutionCompleteness.level, "complete");
+    assert.equal(detected.patches.length, 0);
+    assert.match(detected.issues[0].message, /语言优化未完成.*500/);
   },
 );
 
@@ -313,6 +335,42 @@ function adapterWith(overrides) {
     ...overrides,
   });
 }
+
+test("无效正文不调用模型，专业短句的部分完整结论可直接用于有益效果生成", async () => {
+  const calls = [];
+  const { runDisclosureFeature } = adapterWith({
+    "@/modules/disclosure/server/services/proposal-text-optimization/service": {
+      optimizeProposalText: async ({ text }) => { calls.push("polish"); return text.replace("然后", "随后"); },
+    },
+    "@/modules/disclosure/server/services/problem-detection/service": {
+      analyzeDisclosureProblems: async ({ technicalSolution }, review) => {
+        calls.push(technicalSolution);
+        assert.ok(review.assessCompleteness);
+        return { text: "", completeness: { level: "partial", reason: "从动件的止转关系尚不明确。", missingItems: ["棘爪与何部件啮合？"] } };
+      },
+    },
+    "@/modules/disclosure/server/services/beneficial-effect-generation/service": {
+      generateBeneficialEffects: async () => { calls.push("benefits"); return { content: "测试" }; },
+    },
+  });
+  const state = stateWithSolution();
+  const run = (feature, action = "optimize-solution") => runDisclosureFeature(feature, { state, command: command(action), result: result() });
+  for (const value of ["", "……", "!!!", "待补充", "aaaaaaa"]) {
+    state.sections.technicalSolution = state.sources[0].text = value;
+    await Promise.all([run("problems"), run("polish"), run("terms")]);
+  }
+  assert.deepEqual(calls, []);
+  const text = "棘爪啮合。然后，卷筒止转。";
+  state.sections.technicalSolution = state.sources[0].text = text;
+  const polish = await run("polish");
+  const problems = await run("problems");
+  assert.equal(problems.solutionCompleteness.level, "partial");
+  assert.equal(polish.patches[0].content, text.replace("然后", "随后"));
+  state.problemDetection = { sections: { ...state.sections }, issues: [], completeness: problems.solutionCompleteness };
+  const generated = await run("benefits", "generate-benefits");
+  assert.equal(generated.patches[0].section, "beneficialEffects");
+  assert.deepEqual(calls, ["polish", text, "benefits"]);
+});
 
 test(
   "方案分栏最多两项并发，某栏失败只保留该栏原文，分栏顺序不变",

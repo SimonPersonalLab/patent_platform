@@ -6,8 +6,9 @@ const {initialState,commandSchema}=require('../../src/modules/disclosure/contrac
 const {extractDisclosureSections}=require('../../src/modules/disclosure/domain/material-sections.ts');
 const {saveDisclosureWritingStep}=require('../../src/modules/disclosure/domain/writing-flow.ts');
 const {getUserTechnicalSolution}=require('../../src/modules/disclosure/domain/technical-solution-policy.ts');
-function fixture() {
+function fixture(assess = async () => ({ completeness: { level: "complete", reason: "配合方式已明确。", missingItems: [] } })) {
   let current={state:initialState(),version:0,id:crypto.randomUUID()};
+  const reviews = [];
   let organized=0, visual=0;
   let mutate=()=>{};
   const pages=[{page:1,nativeText:'发明名称：电池温度控制装置\n联系人：张三\n技术领域：电池冷却控制\n申请类型：发明\n技术背景：现有水泵不能随温度变化调节。\n技术方案：温度传感器采集电池温度，控制器比较温差并输出控制信号，调节水泵转速。'.repeat(2)}];
@@ -15,6 +16,7 @@ function fixture() {
   const filename=require.resolve('../../src/modules/disclosure/server/staged-material.ts');
   delete require.cache[filename];
   Module._load=function(name,...args) {
+    if(name==='./chapter-review') return {reviewChapterState:async state=>{reviews.push(getUserTechnicalSolution(state));return assess(state);}};
     if(name==='./task-service') return {
       getDisclosureTask:async()=>structuredClone(current),
       claimDisclosure:async(_r,_id,command)=>command.baseVersion===current.version?structuredClone(current):null,
@@ -29,8 +31,40 @@ function fixture() {
   let service;
   try {service=require(filename);} finally {Module._load=original;}
   const command=()=>commandSchema.parse({operationId:crypto.randomUUID(),baseVersion:current.version,action:'message',message:'导入原文',source:{id:crypto.randomUUID(),label:'附件.docx',text:pages[0].nativeText||'扫描件装置'}});
-  return {service,pages,command,current:()=>current,counts:()=>({organized,visual}),mutate:fn=>{mutate=()=>fn(current.state);}};
+  return {service,pages,command,reviews,current:()=>current,counts:()=>({organized,visual}),mutate:fn=>{mutate=()=>fn(current.state);}};
 }
+test("只评估新提取的技术方案，未完整或评估异常都保留原文、来源和其他章节", async () => {
+  const text = "棘爪与棘轮啮合，限制卷筒反转。";
+  for (const level of ["complete", "partial", "vague", "failed"]) {
+    const f = fixture(async () => {
+      if (level === "failed") throw new Error("private upstream");
+      return { completeness: { level, reason: "止转配合。", missingItems: level === "complete" ? [] : ["如何复位？"] } };
+    });
+    const command = f.command();
+    command.source.text = "技术背景\n新背景。\n核心技术方案\n" + text + "\n有益效果\n新效果。\n保护点\n新保护点。";
+    const old = f.current().state;
+    Object.assign(old.sections, { techBackground: "原背景", beneficialEffects: "已有作用", protectionPoints: "现有保护点" });
+    old.suggestions = [{ section: "beneficialEffects", content: "原优化建议", reason: "建议" }];
+    const {state} = await f.service.importPreparedMaterial("owner", f.current().id, command, false, undefined, ["technicalSolution"]);
+    assert.deepEqual(f.reviews, [text]);
+    assert.deepEqual(state.sections, { ...old.sections, technicalSolution: text });
+    assert.equal(state.suggestions[0].content, "原优化建议");
+    assert.equal(state.solutionBlocks[0].content, text);
+    assert.equal(getUserTechnicalSolution(state), text);
+    assert.deepEqual(state.technicalSolutionQuotes, [{ sourceId: command.source.id, quote: text }]);
+    assert.equal(state.materialExtractionIssue, null);
+    assert.equal(state.problemDetection, undefined);
+    const message = state.messages.at(-1).text;
+    assert.doesNotMatch(message, /空泛|private upstream|未提取到/);
+    if (level === "failed") {
+      assert.match(message, /保留.*评估暂未完成/);
+      assert.match(state.chapterReview.result.error, /评估暂未完成/);
+    } else {
+      assert.equal(state.chapterReview.result.completeness.level, level);
+      assert.match(message, level === "complete" ? /基本完整/ : /如何复位/);
+    }
+  }
+});
 test('文字附件先读取基本信息，不调用逐页视觉模型及全章整理',async()=>{
   const f=fixture();
   const text=await f.service.readBasicMaterial('附件.docx',Buffer.from('fixture'));
@@ -40,6 +74,7 @@ test('文字附件先读取基本信息，不调用逐页视觉模型及全章�
   assert.equal(next.state.sections.technicalSolution,'');
   assert.equal(next.state.sections.techBackground,'');
   assert.deepEqual(f.counts(),{organized:0,visual:0});
+  assert.equal(f.reviews.length, 0);
 });
 test('后台提取期间的用户编辑、所在步骤均保留，同一材料不会重复导入',async()=>{
   const f=fixture(), command=f.command();
@@ -53,6 +88,7 @@ test('后台提取期间的用户编辑、所在步骤均保留，同一材料�
   const repeated=await f.service.importPreparedMaterial('owner',f.current().id,command);
   assert.equal(repeated.state.sources.length,count);
   assert.equal(f.counts().organized,1);
+  assert.equal(f.reviews.length,1);
 });
 test('按勾选范围覆盖手填内容，未选、缺失和并发编辑的文字均保留',async()=>{
   const f=fixture(), command=f.command();
@@ -85,6 +121,7 @@ test('只提取基本信息时不导入其他章节、引文和附图',async()=>
   assert.equal(state.images.length,0);
   assert.equal(state.technicalSolutionQuotes?.length||0,0);
   assert.equal(state.sources.some(source=>source.label.startsWith('用户材料：')),false);
+  assert.equal(f.reviews.length, 0);
 });
 test('只提取附图时保留旧图和所有字段',async()=>{
   const f=fixture(), command=f.command();
@@ -113,6 +150,8 @@ test('先保存正文，图示阶段可更新同一附件的自动提取章节�
  const next=await f.service.importPreparedMaterial('owner',f.current().id,final,false,early.source.id);
  assert.match(next.state.sections.technicalSolution,/显示模块/);
  assert.ok(next.state.sources.some(s=>s.id===early.source.id));
+ assert.equal(f.reviews.length,1);
+ assert.match(f.reviews[0],/显示模块/);
 });
 test('原文存在章节但没有成功填入时，必须标记提取未完成而非成功',async()=>{
  const f=fixture(),command=f.command();

@@ -2,7 +2,7 @@ import { cancellableRequest } from "@/infrastructure/operations/cancellation";
 import { getAnonymousResourceId } from "@/modules/conversations/server/anonymous-session";
 import { NextRequest, NextResponse } from "next/server";
 import { searchPatents } from "../../../../src/modules/patent-search/server/services/patent-search/service";
-import { type PatentSortBy } from "../../../../src/modules/patent-search/contracts/search";
+import type { PatentSortBy } from "../../../../src/modules/patent-search/contracts/search";
 import { parsePatentFormula } from "../../../../src/modules/patent-search/domain/formula";
 
 export const dynamic = "force-dynamic";

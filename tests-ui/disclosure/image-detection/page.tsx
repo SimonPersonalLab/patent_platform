@@ -410,6 +410,7 @@ export default function ImageDetectionPage() {
                     <div className="p-4">
                       {item.url ? (
                         <div className="relative w-full h-48 bg-muted/5 rounded-md overflow-hidden flex items-center justify-center">
+                          {/* eslint-disable-next-line @next/next/no-img-element -- 直接预览用户选择的图片，保持原图尺寸和本地地址。 */}
                           <img
                             src={item.url}
                             alt={`Uploaded ${index + 1}`}

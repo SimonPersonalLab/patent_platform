@@ -13,7 +13,6 @@ import {
   ChapterEditor,
   InlineFigure,
   notifyCursorRequired,
-  SectionEditor,
   UndoOptimizationButton,
   type ChapterSection,
 } from "./guided/chapter-editor";
@@ -29,21 +28,23 @@ import {
 import { DocumentPreview } from "./guided/document-preview";
 import { MaterialUploadDialog } from "./guided/material-upload-dialog";
 import { MaterialStatusBanner, type MaterialProgress } from "./guided/material-status-banner";
-import { ProblemFindingContent, SolutionFindings } from "./guided/problem-finding-content";
+import { ProblemFindingContent, SolutionAssessment, SolutionFindings } from "./guided/problem-finding-content";
 import { RevisionContent } from "./guided/revision-content";
 import { reflowDisclosureProse } from "@/modules/disclosure/domain/prose-layout";
-import { requiredFigureIssues, savedSolutionIssues, solutionDetectionStale } from "@/modules/disclosure/domain/solution-findings";
+import { chapterReviewDecision, currentChapterReview, requiredFigureIssues, savedSolutionIssues, solutionDetectionStale } from "@/modules/disclosure/domain/solution-findings";
 import { readDisclosureResponse } from "@/modules/disclosure/client/response";
 import { isOperationAbort, useCancellableOperation } from "@/shared/hooks/use-cancellable-operation";
 
 import { v4 as uuidv4 } from "uuid";
 import {
+  useCallback,
   useEffect,
   useImperativeHandle,
   useRef,
   useState,
   type Ref,
 } from "react";
+import { useEventCallback } from "@/shared/hooks/use-event-callback";
 import { useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
@@ -74,7 +75,7 @@ import {
   type MaterialTarget,
   type SectionKey,
 } from "@/modules/disclosure/contracts";
-import { inspectTechnicalSolution } from "@/modules/disclosure/domain/technical-solution-policy";
+import { inspectSolutionInput } from "@/modules/disclosure/domain/technical-solution-policy";
 import { findDisclosureSuggestion } from "@/modules/disclosure/domain/chapter-policy";
 import {
   writingSteps,
@@ -157,8 +158,10 @@ export function DisclosureGuidedWorkspace({
   ]);
   const [revisionMode, setRevisionMode] = useState(false);
   const [chapterRevisionMode, setChapterRevisionMode] = useState<Partial<Record<SectionKey, boolean>>>({});
-  const [optimizationFeedback, setOptimizationFeedback] = useState<string | null>(null);
+  const [reviewFeedback, setOptimizationFeedback] = useState<string | null>(null);
+  const lastReviewScope = useRef<"text" | "all">("text");
   const [generationSection, setGenerationSection] = useState<SectionKey | null>(null);
+  const [retryChapter, setRetryChapter] = useState<{ section: EffectChapter | "both"; direction?: string } | null>(null);
   const [generationDirections, setGenerationDirections] = useState<Partial<Record<SectionKey, string>>>({});
   useEffect(() => {
     setGenerationSection(null);
@@ -183,8 +186,8 @@ export function DisclosureGuidedWorkspace({
   const [chapterOptimizationFeedback, setChapterOptimizationFeedback] =
     useState<Partial<Record<ChapterSection, ChapterOptimizationFeedback>>>({});
   const operation = useCancellableOperation();
-  const requestJson = async (url: string, init?: RequestInit) =>
-    readDisclosureResponse(await operation.request(url, init));
+  const requestJson = useEventCallback(async (url: string, init?: RequestInit) =>
+    readDisclosureResponse(await operation.request(url, init)));
   const [cancellingTask, setCancellingTask] = useState(false);
   const commandInFlight = useRef<string | null>(null);
   const tableChangePending = useRef(false);
@@ -270,9 +273,15 @@ export function DisclosureGuidedWorkspace({
     const data = await requestJson("/api/agent/disclosures");
     setTasks(data.items);
   };
-  const applyTask = (next: DisclosureTask) => {
+  const applyTask = useCallback((next: DisclosureTask) => {
     setTermFeedback("");
-    if (activeId.current !== next.id) { setRevisionMode(false); setChapterRevisionMode({}); setOptimizationFeedback(null); }
+    if (activeId.current !== next.id) {
+      setRevisionMode(false);
+      setChapterRevisionMode({});
+      setOptimizationFeedback(null);
+      lastReviewScope.current = "text";
+      setRetryChapter(null);
+    }
     if (activeId.current !== next.id && next.state.materialExtractionIssue)
       setError(next.state.materialExtractionIssue.message);
     latest.current.task = next;
@@ -311,7 +320,7 @@ export function DisclosureGuidedWorkspace({
     imageCursor.current = null;
     if (!embedded)
       window.history.replaceState(null, "", `/disclosure?id=${next.id}`);
-  };
+  }, [embedded]);
   const load = async (id: string) => {
     if (!(await flushDraft())) return;
     if (inFlight.current) return;
@@ -332,22 +341,27 @@ export function DisclosureGuidedWorkspace({
       setBusy(false);
     }
   };
+  const openTask = useEventCallback((id?: string | null, conversation?: string | null) => {
+    if (id) void load(id);
+    else if (conversation) void loadConversation(conversation);
+  });
+  const refreshTasks = useEventCallback(refreshList);
   useEffect(() => {
     let disposed = false;
-    refreshList().catch((err) => {
+    refreshTasks().catch((err) => {
       if (!disposed) setError(err.message);
     });
     const id = embedded
       ? initialTaskId
       : new URLSearchParams(window.location.search).get("id");
-    if (id) void load(id);
-    else if (conversationId) void loadConversation(conversationId);
+    openTask(id, conversationId);
     return () => {
       disposed = true;
     };
-  }, [conversationId, initialTaskId, embedded, requestKey]);
+  }, [conversationId, initialTaskId, embedded, requestKey, openTask, refreshTasks]);
   useEffect(() => {
-    if (task) onTaskChange?.(task);
+    const current = latest.current.task;
+    if (current) onTaskChange?.(current);
   }, [task?.id, task?.version, task?.status, onTaskChange]);
   useEffect(() => {
     onBusyChange?.(!!working || saving);
@@ -389,7 +403,7 @@ export function DisclosureGuidedWorkspace({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [task?.id, task?.status, cancellingTask]);
+  }, [task?.id, task?.status, cancellingTask, requestJson, applyTask]);
   useEffect(() => {
     content.current?.scrollTo({ top: 0 });
   }, [step, task?.id]);
@@ -740,20 +754,28 @@ export function DisclosureGuidedWorkspace({
   const goTo = async (index: number) => {
     await run((current) => save(current, index));
   };
+  const checkLogic = useEventCallback(() => run(current => post(current, { action: "check" })));
   useEffect(() => {
     if (step !== 4) {
       if (logicCheck) setLogicCheck(null);
       return;
     }
-    if (!task || working || saving || dirty || inFlight.current || materialPending || logicCheck?.key === logicCheckKey) return;
+    if (!task?.id || working || saving || dirty || inFlight.current || materialPending || logicCheck?.key === logicCheckKey) return;
     const key = logicCheckKey;
     setLogicCheck({ key, status: "running" });
-    void run(current => post(current, { action: "check" })).then(next => {
+    void checkLogic().then(next => {
       const completed = next?.state.messages.at(-1)?.text.startsWith("章节逻辑核查完成");
       setLogicCheck(previous => previous?.key === key ? { key, status: completed ? "done" : "failed" } : previous);
     });
-  }, [step, task?.id, working, saving, dirty, logicCheckKey, logicCheck, materialPending]);
+  }, [step, task?.id, working, saving, dirty, logicCheckKey, logicCheck, materialPending, checkLogic]);
   const optimize = async (solutionScope: "text" | "all" = "text") => {
+    const input = inspectSolutionInput(draft.sections.technicalSolution);
+    if (!input.ready && (solutionScope === "text" || !task?.state.images.length)) {
+      setOptimizationFeedback(input.message);
+      setReviewTab("issues");
+      return;
+    }
+    lastReviewScope.current = solutionScope;
     setOptimizationFeedback(null);
     const next = await run(async (current) => {
       current = await save(current);
@@ -762,8 +784,12 @@ export function DisclosureGuidedWorkspace({
     if (!next) return;
     const optimized = findDisclosureSuggestion(next.state, "technicalSolution");
     const issues = savedSolutionIssues(next.state);
-    const failures = next.state.issues.filter((item) => item.section === "technicalSolution" && !item.message.startsWith("方案问题检测：") && /语言优化|语言和格式优化|核心技术方案的生成或改写|问题检测工具暂未完成|英文缩写提取暂未完成/.test(item.message)).map((item) => item.message);
-    setReviewTab(issues.length || !optimized || failures.length ? "issues" : "suggestion");
+    const failures = next.state.issues.filter((item) =>
+      item.section === "technicalSolution" && !item.message.startsWith("方案问题检测：") &&
+      /语言优化|语言和格式优化|核心技术方案的生成或改写|问题检测工具暂未完成|英文缩写提取暂未完成|请填写技术方案正文/.test(item.message)
+    ).map((item) => item.message);
+    const assessment = next.state.problemDetection?.completeness;
+    setReviewTab(issues.length || !optimized || failures.length || (assessment && assessment.level !== "complete") ? "issues" : "suggestion");
     setOptimizationFeedback(failures.length ? failures.join(" ") : null);
     if (solutionScope === "all" && failures.length) toast.warning("部分检查未完成，请查看检测结果。");
   };
@@ -782,17 +808,11 @@ export function DisclosureGuidedWorkspace({
       return;
     }
     setChapterOptimizationFeedback(previous => ({ ...previous, [section]: undefined }));
-    const assessment = inspectTechnicalSolution(
-      blocks.map((block) => block.content).join("\n"),
-    );
     if (section === "techBackground" && (!sections.inventionName.trim() || !sections.technicalField.trim())) {
       setError("请先填写发明名称和技术领域。");
       return;
     }
-    if (!assessment.ready && section !== "techBackground") {
-      setError("请先完善核心技术方案，再优化本章节。");
-      return;
-    }
+    if (section !== "techBackground") setRetryChapter({ section, direction });
     const next = await run(async (current) => {
       current = await save(current);
       return post(current, {
@@ -804,6 +824,8 @@ export function DisclosureGuidedWorkspace({
       });
     });
     if (!next) return;
+    const review = section !== "techBackground" && currentChapterReview(next.state);
+    if (review && !chapterReviewDecision(review).ready) return;
     if (findDisclosureSuggestion(next.state, section)) {
       setGenerationSection(null);
       setExpandedSuggestions(previous => [...new Set([...previous, section])]);
@@ -823,14 +845,13 @@ export function DisclosureGuidedWorkspace({
     }
   };
   const generateBoth = async () => {
-    if (!inspectTechnicalSolution(latest.current.draft.sections.technicalSolution).ready) {
-      setError("请先完善技术方案，再生成有益效果与保护点。");
-      return;
-    }
+    setRetryChapter({ section: "both" });
     setGenerationSection(null);
     setChapterOptimizationFeedback(previous => ({ techBackground: previous.techBackground }));
     const next = await run(async current => post(await save(current), { action: "generate-benefits" }));
     if (!next) return;
+    const review = currentChapterReview(next.state);
+    if (review && !chapterReviewDecision(review).ready) return;
     const chapters: EffectChapter[] = ["beneficialEffects", "protectionPoints"];
     const generated = chapters.filter(section => findDisclosureSuggestion(next.state, section));
     setExpandedSuggestions(previous => [...new Set([...previous, ...generated])]);
@@ -972,7 +993,7 @@ export function DisclosureGuidedWorkspace({
     };
     void poll();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [task?.id, materialPollRevision]);
+  }, [task?.id, materialPollRevision, applyTask]);
   const exportFile = async () => {
     if (!task || working || materialPending) return;
     if (logicCheck?.key !== logicCheckKey || logicCheck.status === "running") return;
@@ -1030,8 +1051,10 @@ export function DisclosureGuidedWorkspace({
     setStep(sectionStep(section));
     if (value !== undefined && !fieldDisabled(section)) {
       setSections((prev) => ({ ...prev, [section]: value }));
-      if (section === "technicalSolution")
+      if (section === "technicalSolution") {
+        setOptimizationFeedback(null);
         setBlocks([{ id: "solution", content: value }]);
+      }
     }
   };
   const updateSection = (section: SectionKey, value: string) => {
@@ -1076,6 +1099,18 @@ export function DisclosureGuidedWorkspace({
   const maxStep = task ? getDisclosureReviewedStep(task.state) : 0;
   const solutionIssues = task ? [...new Set(savedSolutionIssues(task.state).map(issue => issue.message))] : [];
   const solutionStale = !!task && solutionDetectionStale(task.state, draft.sections.technicalSolution);
+  const detectionFailure = task?.state.solutionDetectionFailure && (
+    draft.sections.technicalSolution === task.state.sections.technicalSolution ||
+    draft.sections.technicalSolution === blocksFor(task.state).map(block => reflowDisclosureProse(block.content).text).join("\n")
+  ) ? task.state.solutionDetectionFailure : undefined;
+  const chapterReview = (step === 2 || step === 3) && task
+    ? currentChapterReview(task.state, draft.sections.technicalSolution) : undefined;
+  const optimizationFeedback = reviewFeedback || detectionFailure ||
+    (chapterReview && "error" in chapterReview ? chapterReview.error : undefined);
+  const assessment = !detectionFailure && chapterReview && "completeness" in chapterReview
+    ? chapterReview.completeness : undefined;
+  const showMissingItems = !!assessment?.missingItems.length && reviewTab !== "issues";
+  const chapterNotice = chapterReview && chapterReviewDecision(chapterReview);
   const undoOptimizationButton = (section: SectionKey) => (
     <UndoOptimizationButton
       task={task}
@@ -1086,15 +1121,6 @@ export function DisclosureGuidedWorkspace({
         if (section === "technicalSolution") setOptimizationFeedback(null);
         void perform({ action: "undo-optimization", section });
       }}
-    />
-  );
-  const editor = (section: SectionKey, minHeight = "min-h-72") => (
-    <SectionEditor
-      section={section}
-      value={sections[section]}
-      disabled={fieldDisabled(section)}
-      minHeight={minHeight}
-      onChange={(value) => updateSection(section, value)}
     />
   );
   const chapterEditor = (
@@ -1225,9 +1251,16 @@ export function DisclosureGuidedWorkspace({
   const issueCount = solutionIssues.length;
   const reviewContent = reviewTab === "issues" ? (
     <>
-      {optimizationFeedback && <AlertMessage tone="warning">{optimizationFeedback}</AlertMessage>}
+      {optimizationFeedback && <AlertMessage inline tone="warning" heading={detectionFailure ? "本次完整度暂未评估" : undefined}>
+        <p>{optimizationFeedback}</p>
+        {detectionFailure && !!issueCount && !solutionStale && <p>以下为上次成功检测的问题。</p>}
+        {inspectSolutionInput(draft.sections.technicalSolution).ready &&
+          <Button type="button" variant="outline" size="sm" disabled={!!working || revisionMode}
+            onClick={() => void optimize(lastReviewScope.current)}>重新检测与优化</Button>}
+      </AlertMessage>}
+      {assessment && <SolutionAssessment assessment={assessment} />}
       <SolutionFindings issues={solutionIssues} stale={solutionStale} onLocate={locateQuote} />
-      {!issueCount && !solutionStale && !optimizationFeedback && (
+      {!issueCount && !solutionStale && !optimizationFeedback && !assessment && (
         <p className="text-muted-foreground">{task?.state.problemDetection
           ? "上次检测未发现明确的方案问题。" : "点击「问题检测与优化」检查当前正文。"}</p>
       )}
@@ -1395,6 +1428,20 @@ export function DisclosureGuidedWorkspace({
             <>
               {step === 3 && <EffectTabs value={effectChapter} sections={sections} suggestions={task?.state.suggestions ?? []}
                 onSelect={section => { setEffectChapter(section); setError(""); }} />}
+              {chapterNotice?.message && chapterReview && (
+                <AlertMessage inline tone="warning" heading={chapterNotice.ready ? "请核对生成依据" : "请核对核心技术方案"}>
+                  <p>{chapterNotice.message}</p>
+                  <div className="flex flex-wrap gap-2">
+                    {"error" in chapterReview && chapterReview.retryable !== false && retryChapter && (
+                      <Button type="button" size="sm" variant="outline" disabled={!!working || !!materialPending || isRevising}
+                        onClick={() => void (retryChapter.section === "both" ? generateBoth()
+                          : optimizeChapter(retryChapter.section, retryChapter.direction))}>重试评估并生成</Button>
+                    )}
+                    <Button type="button" size="sm" variant="outline" disabled={!!working}
+                      onClick={() => void goTo(2)}>返回技术方案</Button>
+                  </div>
+                </AlertMessage>
+              )}
               <section id={"chapter-" + currentChapter} key={currentChapter} role={step === 3 ? "tabpanel" : undefined}
                 aria-label={sectionLabels[currentChapter]} className="min-w-0 space-y-4">
                 <div className="rounded-xl border bg-card">
@@ -1484,13 +1531,15 @@ export function DisclosureGuidedWorkspace({
                           const shiftEmpty = start === end && offset === start && followingImageId && imageIndex >= (task?.state.images.findIndex(item => item.id === followingImageId) ?? 0);
                           return [[image.id, shiftEmpty ? offset + value.length : moveImageOffset(offset, start, end, value.length)]];
                         })));
+                        setOptimizationFeedback(null);
                         setBlocks([{ id: "solution", content: newText }]);
                       }} />
                     )}
                   </div>
                 </section>
-                {(solutionStale || suggestion || figureProblems.length > 0 || optimizationFeedback || (attachedTables.length > 0 && reviewTab !== "attachments")) && (
+                {(solutionStale || showMissingItems || suggestion || figureProblems.length > 0 || optimizationFeedback || (attachedTables.length > 0 && reviewTab !== "attachments")) && (
                   <div className="flex flex-wrap items-center gap-3 text-sm">
+                    {showMissingItems && <button type="button" className="text-primary hover:underline" onClick={() => setReviewTab("issues")}>查看方案补充建议</button>}
                     {solutionStale && <button type="button" className="text-muted-foreground hover:underline" onClick={() => setReviewTab("issues")}>方案已修改，查看上次检测</button>}
                     {optimizationFeedback && reviewTab !== "issues" && <button type="button" className="text-destructive hover:underline" onClick={() => setReviewTab("issues")}>查看未完成的检查</button>}
                     {suggestion && <button type="button" className="text-primary hover:underline" onClick={() => setReviewTab("suggestion")}>查看语言优化建议</button>}

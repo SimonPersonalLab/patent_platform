@@ -2,7 +2,7 @@
 
 import { AlertMessage } from "@/shared/ui/alert";
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -161,17 +161,18 @@ export function PatentSearchWorkbench({
   const sourceFilter = sourceView?.snapshot === round ? sourceView.filter : undefined;
   const strategy = round?.result.strategy;
   const exploration = round?.result.exploration;
-  const sources = exploration && strategy ? explorationSources(sharedSearch({ ...emptyStrategy, ...strategy }), ["ready", "empty"].includes(exploration.status))
+  const sources = useMemo(() => exploration && strategy ? explorationSources(sharedSearch({ ...emptyStrategy, ...strategy }), ["ready", "empty"].includes(exploration.status))
     : strategy ? strategyResultSources(strategy, Boolean(round?.result.retrieval?.vector.count ||
-    round?.result.items.some(item => item.matchSources?.includes("semantic")))) : [];
+    round?.result.items.some(item => item.matchSources?.includes("semantic")))) : [], [round, strategy, exploration]);
   const narrowed = sourceFilter?.routeId || sourceFilter?.method || sourceFilter?.featureId;
-  const savedPage = exploration && conversationId ? { roundId: conversationId,
+  const savedPage = useMemo(() => exploration && conversationId ? { roundId: conversationId,
     layer: sourceFilter?.layer,
-    routes: narrowed ? filterResultSources(sources, sourceFilter ?? {}).map(item => item.id) : undefined } : undefined;
+    routes: narrowed ? filterResultSources(sources, sourceFilter ?? {}).map(item => item.id) : undefined } : undefined,
+    [exploration, conversationId, sourceFilter, narrowed, sources]);
   const scope = !exploration && strategy?.formula ? filteredFormula(strategy.formula, sources, sourceFilter ?? {}) : undefined;
   const semanticOnly = sourceFilter?.routeId === "manual:semantic" || sourceFilter?.method === "semantic";
-  const scopedStrategy = !exploration && strategy && scope !== strategy.formula
-    ? { ...strategy, formula: scope, formulaLabels: undefined } : strategy;
+  const scopedStrategy = useMemo(() => !exploration && strategy && scope !== strategy.formula
+    ? { ...strategy, formula: scope, formulaLabels: undefined } : strategy, [exploration, strategy, scope]);
   const savedStrategy = approvalStrategy || round?.result.strategy;
   const formConversation = useRef(conversationId);
   useEffect(() => {
@@ -191,7 +192,7 @@ export function PatentSearchWorkbench({
       setFormulaText(incoming);
       setFormulaMode(true);
     }
-  }, [conversationId, savedStrategy, restoring]);
+  }, [conversationId, savedStrategy, restoring, onExplore]);
   // 以策略来源切换为边界初始化表单，输入末尾分隔符不会被数组格式化吞掉。
   useEffect(() => {
     const switchedConversation = formConversation.current !== conversationId;
@@ -253,7 +254,7 @@ export function PatentSearchWorkbench({
         if (version === generation.current) setPaging(false);
       });
     return () => controller.abort();
-  }, [snapshot, results, initialPage, sourceFilter]);
+  }, [snapshot, results, initialPage, sourceFilter, scopedStrategy, exploration, narrowed, semanticOnly, scope, savedPage]);
   useEffect(() => {
     setRequest("");
   }, [conversationId]);

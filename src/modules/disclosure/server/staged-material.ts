@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { createPdfParser } from "./pdf-parser";
 import { ensureMastraStore, mastraStore } from "@/infrastructure/database/mastra-store";
-import { commandSchema, initialState, sectionKeys, sectionLabels, stateSchema, type DisclosureCommand, type MaterialTarget, type ModelResult } from "../contracts";
+import { commandSchema, initialState, sectionKeys, sectionLabels, stateSchema, type DisclosureCommand, type DisclosureState, type MaterialTarget, type ModelResult } from "../contracts";
 import { extractDisclosureSections } from "../domain/material-sections";
 import { applyModelResult, checkDisclosure } from "../domain/quality";
 import { saveDisclosureWritingStep } from "../domain/writing-flow";
@@ -12,6 +13,9 @@ import { claimDisclosure, commitDisclosure, getDisclosureTask, cancelDisclosure 
 import { assertOperationActive } from "@/infrastructure/operations/cancellation";
 import { recordProcessError } from "@/infrastructure/observability/process-trace";
 import { normalizePatentSpecification } from "../domain/patent-specification";
+import { applyExtractedUserSolution } from "../domain/technical-solution-policy";
+import { solutionTableIds } from "../domain/solution-findings";
+import { reviewChapterState } from "./chapter-review";
 
 async function ready() {
   await ensureMastraStore();
@@ -35,7 +39,7 @@ export async function updateMaterialProgress(resource:string,task:string,id:stri
 /** 原生正文阶段不渲染页面、不调用视觉模型。扫描件留给后续识别。 */
 export async function readNativeMaterial(name:string,data:Buffer):Promise<string> {
   if(/\.pdf$/i.test(name)) {
-    const {PDFParse}=await import('pdf-parse');const parser=new PDFParse({data});
+    const parser = await createPdfParser(data);
     try{return normalizePatentSpecification((await parser.getText()).text);}finally{await parser.destroy();}
   }
   const {extractDisclosureText,extractLegacyDocText}=await import('./services/disclosure-parse/service');
@@ -65,8 +69,7 @@ export async function readBasicMaterial(name:string, data:Buffer) {
     return normalizePatentSpecification(await extractDisclosureText(data));
   }
   if(/\.pdf$/i.test(name) && data.subarray(0,5).toString()==='%PDF-') {
-    const {PDFParse}=await import('pdf-parse');
-    const parser=new PDFParse({data});
+    const parser = await createPdfParser(data);
     try {
       const native=(await parser.getText()).text;
       if(canReuseNativeText({page:1,mime:'image/jpeg',data:Buffer.alloc(0),nativeText:native})) return normalizePatentSpecification(native);
@@ -87,6 +90,46 @@ export async function readBasicMaterial(name:string, data:Buffer) {
     }
   }
   return text.join("\n\n");
+}
+
+/** 只评估已经逐字核验的提取结果。评估在文稿锁外进行，失败不改变提取结果。 */
+async function reviewImportedSolution(
+  baseline: DisclosureState, source: DisclosureState["sources"][number], result: ModelResult,
+): Promise<DisclosureState["chapterReview"]> {
+  if (!result.technicalSolutionQuotes?.length || source.id.endsWith(":text")) return;
+  const candidate = applyExtractedUserSolution({
+    ...initialState(),
+    sources: [...baseline.sources.filter(item => isPastedTableSource(item.id)), source],
+    tablePlacements: baseline.tablePlacements?.filter(item => isPastedTableSource(item.sourceId)),
+    problemDetection: baseline.problemDetection,
+    solutionDetectionFailure: baseline.solutionDetectionFailure,
+    chapterReview: baseline.chapterReview,
+  }, result);
+  const text = candidate.sections.technicalSolution;
+  if (!text.trim()) return;
+  const tableIds = solutionTableIds(candidate);
+  try {
+    return { text, tableIds, result: await reviewChapterState(candidate, "message") };
+  } catch (error) {
+    assertOperationActive();
+    recordProcessError("disclosure.import_review", error);
+    return { text, tableIds, result: { error: "完整度评估暂未完成，已保留方案原文，请稍后重试。" } };
+  }
+}
+
+/** 后台运行期间用户可能继续编辑，评估只跟随实际写入的同一份原文和附表。 */
+function attachImportedReview(state: DisclosureState, sourceId: string, review: DisclosureState["chapterReview"]) {
+  if (!review || !state.technicalSolutionQuotes?.some(item => item.sourceId === sourceId) ||
+      state.sections.technicalSolution !== review.text) return "";
+  const ids = solutionTableIds(state);
+  if (ids.length !== review.tableIds.length || ids.some((id, i) => id !== review.tableIds[i])) return "";
+  state.chapterReview = review;
+  delete state.solutionDetectionFailure;
+  if ("error" in review.result) return "方案原文已保留，完整度评估暂未完成，可在技术方案页重试。";
+  const { level, missingItems } = review.result.completeness;
+  if (level === "complete") return "核心技术方案基本完整。";
+  return (level === "partial" ? "核心技术方案部分完整。" : "请补充核心技术方案的具体做法。") +
+    "已保留原文。" + missingItems[0];
 }
 
 /** 指定范围时只从新附件取材。旧客户端仍使用分阶段填空模式。 */
@@ -114,6 +157,10 @@ export async function importPreparedMaterial(resource:string, id:string, raw:Dis
     patches: result.patches.filter(patch => selected.includes(patch.section)),
     technicalSolutionQuotes: selected.includes("technicalSolution") ? result.technicalSolutionQuotes : undefined,
   }, raw);
+  const importsSolution = selected ? selected.includes("technicalSolution")
+    : !baseline.state.sections.technicalSolution.trim() ||
+      (replaceFrom && baseline.state.technicalSolutionQuotes?.some(quote => quote.sourceId === replaceFrom));
+  const review = !basic && importsSolution ? await reviewImportedSolution(baseline.state, raw.source, result) : undefined;
   for(let attempt=0;attempt<4;attempt++) {
     assertOperationActive();
     const current=await getDisclosureTask(resource,id);
@@ -147,6 +194,7 @@ export async function importPreparedMaterial(resource:string, id:string, raw:Dis
         ];
         if (targets.includes("images")) state.images.push(...(raw.images || []));
         state.materialExtractionIssue = null;
+        const assessment = attachImportedReview(state, raw.source.id, review);
         state.issues = checkDisclosure(state);
         state.stage = state.issues.length ? "draft" : "ready";
         const missing = selected.filter(key => !replaced.has(key)).map(key => sectionLabels[key]);
@@ -154,6 +202,7 @@ export async function importPreparedMaterial(resource:string, id:string, raw:Dis
           selected.length ? `已提取 ${replaced.size} 项文字内容。` : "",
           missing.length ? `未提取到${missing.join("、")}，已保留原文。` : "",
           targets.includes("images") ? `新增 ${raw.images?.length || 0} 张附图。` : "",
+          assessment,
         ].join("");
         state.messages = [...state.messages, {id:command.operationId,role:"assistant" as const,text:message}].slice(-300);
         assertOperationActive();
@@ -188,7 +237,8 @@ export async function importPreparedMaterial(resource:string, id:string, raw:Dis
         if(missing.length) state.materialExtractionIssue={section:missing[0],severity:'warning',message:`附件章节提取未完成：${missing.map(section=>({techBackground:'技术背景',technicalSolution:'技术方案',beneficialEffects:'有益效果',protectionPoints:'保护点'})[section]).join('、')}原文存在但未填入。已保留其他结果，请重试后续提取。`};
       }
       state.images.push(...(raw.images||[]).filter(image=>!state.images.some(existing=>existing.id===image.id)));
-      state.messages.push({id:randomUUID(),role:'assistant',text:basic?'基本信息提取完成，其余材料正在后台提取。':state.materialExtractionIssue?.message||'附件内容提取完成，已填入各步骤的空白项。'});
+      const assessment = attachImportedReview(state, raw.source.id, review);
+      state.messages.push({id:randomUUID(),role:'assistant',text:basic?'基本信息提取完成，其余材料正在后台提取。':(state.materialExtractionIssue?.message || '附件内容提取完成，已填入各步骤的空白项。') + assessment});
       state.messages=state.messages.slice(-300);
       assertOperationActive();
       return await commitDisclosure(resource,id,command,stateSchema.parse(state));

@@ -29,6 +29,15 @@ LEGACY_SOURCE_EXCLUDES = {
 }
 
 
+def archive_sha256(path):
+    # Python 3.9 和 3.10 尚无 hashlib.file_digest。按块读取，避免整包进入内存。
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def add_text(archive, name, text):
     contents = text.encode("utf-8")
     entry = tarfile.TarInfo(name)
@@ -111,8 +120,7 @@ require("next/dist/server/lib/start-server").startServer({
                 raise ValueError("包内构建编号校验失败")
             for path in (*SOURCE_PATHS, "app/layout.tsx", "app/page.tsx", "app/api"):
                 check.getmember(path)
-        with partial.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        digest = archive_sha256(partial)
         partial.rename(release / name)
         (release / (name + ".sha256.txt")).write_text(f"{digest}  {name}\n", encoding="ascii")
         print(release / name)
@@ -179,8 +187,7 @@ require("next/dist/server/lib/start-server").startServer({
                 raise ValueError("运行包包含不应打包的依赖、源码、测试或环境文件")
             if check.extractfile(".next/BUILD_ID").read().decode().strip() != build_id:
                 raise ValueError("包内构建编号校验失败")
-        with partial.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        digest = archive_sha256(partial)
         partial.rename(release / name)
         (release / (name + ".sha256.txt")).write_text(f"{digest}  {name}\n", encoding="ascii")
         print(release / name)
@@ -252,8 +259,7 @@ def make_legacy_archive(destination, base):
             for path in ("app/src/infrastructure/ai/runtime-config.ts", "app/src/modules/report/server/runtime.ts",
                          "app/node_modules", "runtimes/node/node.exe", "app/portable-start.cjs"):
                 check.getmember(path)
-        with partial.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        digest = archive_sha256(partial)
         partial.rename(release / name)
         (release / (name + ".sha256.txt")).write_text(f"{digest}  {name}\n", encoding="ascii")
         print(release / name)

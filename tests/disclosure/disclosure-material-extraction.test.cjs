@@ -585,6 +585,54 @@ test("某个基本信息或事实格式错误不会使有效的方案引文整�
   assert.equal(next.facts.length, 0);
 });
 
+test("清晰标题下的方案不按长度、词表或完整程度过滤，其他栏目不串段", async () => {
+  for (const [title, body] of [
+    ["技术方案与实施方式", "棘爪与棘轮啮合，限制卷筒反转。"],
+    ["核心技术方案", "棘爪与棘轮的齿面相抵，棘轮随卷筒同向旋转，棘爪阻止卷筒反向旋转。"],
+    ["本发明的技术方案", "石墨烯分散于环氧树脂中，经真空脱泡后浇注固化。"],
+    ["具体实施方式", "棘爪啮合。"],
+    ["核心技术方案与实施方式", "提高运行效率。"],
+  ]) {
+    const state = sourceState(tableText.replace("1.3本发明的技术方案", "1.3 " + title).replace(solution, body));
+    const tool = organizer([]);
+    const next = apply(state, await tool.organizeDisclosureMaterials({state, instruction: "提取"}));
+    assert.equal(tool.calls.length, 0);
+    assert.equal(getUserTechnicalSolution(next), body);
+    assert.deepEqual(next.technicalSolutionQuotes, quote(body));
+    assert.equal(next.sections.techBackground, background);
+    assert.equal(next.sections.beneficialEffects, effects);
+    assert.equal(next.sections.protectionPoints, protection);
+    assert.doesNotMatch(next.messages.at(-1).text, /空泛|未找到/);
+    assert.equal(next.questions.length, 0);
+  }
+});
+
+test("无标题的短句漏提后仅补提一次，已识别的背景不被补提结果覆盖", async () => {
+  const body = "棘爪与棘轮啮合。";
+  const state = sourceState(background + "\n" + body);
+  const tool = organizer([
+    output({chapterQuotes: { techBackground: quote(background) }}),
+    output({technicalSolutionQuotes: quote(body), chapterQuotes: {techBackground: quote(body)}}),
+  ]);
+  const next = apply(state, await tool.organizeDisclosureMaterials({ state, instruction: "解析" }));
+  assert.equal(tool.calls.length, 2);
+  assert.equal(getUserTechnicalSolution(next), body);
+  assert.equal(next.sections.techBackground, background);
+  const skipped = organizer([output()]);
+  await skipped.organizeDisclosureMaterials({state, instruction: "只提取背景", sections: ["techBackground"]});
+  assert.equal(skipped.calls.length, 1);
+});
+
+test("长文首次未提取到方案时按原分段补提，尾部的专业短句也可回查", async () => {
+  const tail = "棘爪与棘轮啮合。";
+  const state = sourceState("本文记录试验背景。".repeat(1400) + "\n" + tail);
+  const tool = organizer([output(), output(), output(), output({technicalSolutionQuotes: quote(tail)})]);
+  const next = apply(state, await tool.organizeDisclosureMaterials({ state, instruction: "提取" }));
+  assert.equal(tool.calls.length, 4);
+  assert.equal(getUserTechnicalSolution(next), tail);
+  assert.deepEqual(next.technicalSolutionQuotes, quote(tail));
+});
+
 test("首次漏摘时集中重试语义引文，仍只复制实际存在的文字", async () => {
   const state = sourceState(paragraph);
   const raw = solution.replace(/\n\n/g, "");
@@ -619,6 +667,7 @@ test("首轮结构化输出失败时可用专门的语义引文复核恢复，�
   assert.equal(getUserTechnicalSolution(next), raw);
   assert.equal(next.sections.techBackground, "");
   assert.equal(next.sections.beneficialEffects, "");
+  assert.ok(!next.issues.some(issue => issue.message.includes("语义提取未完成")));
   assert.equal(next.sections.protectionPoints, "");
 });
 
@@ -769,12 +818,12 @@ test("只有目标没有实现方案时保持方案和其他缺失栏目为空�
   const state = sourceState(
     "希望设计一种更智能、更安全的系统，提高效率并降低成本。",
   );
-  const tool = organizer([output()]);
+  const tool = organizer([output(), output()]);
   const next = apply(
     state,
     await tool.organizeDisclosureMaterials({ state, instruction: "提取" }),
   );
-  assert.equal(tool.calls.length, 1);
+  assert.equal(tool.calls.length, 2);
   assert.ok(Object.values(next.sections).every((text) => text === ""));
 });
 
@@ -812,6 +861,21 @@ test("空模板提示不当作章节原稿，参考文献中的方案不冒充�
     extractDisclosureSections(external).technicalSolutionQuotes.length,
     0,
   );
+});
+
+test("语义补提也不能把参考专利、备注或模板说明作为自己的方案", async () => {
+  for (const [text, suspect] of [
+    ["参考专利\n技术方案\n棘爪与棘轮啮合。", "棘爪与棘轮啮合。"],
+    ["技术方案\n[备注]本例采用齿轮传动。", "[备注]本例采用齿轮传动。"],
+    ["核心技术方案\n请描述具体连接关系。", "请描述具体连接关系。"],
+  ]) {
+    const state = sourceState(text);
+    const unsafe = output({ technicalSolutionQuotes: quote(suspect) });
+    const tool = organizer([unsafe, unsafe]);
+    const next = apply(state, await tool.organizeDisclosureMaterials({ state, instruction: "提取" }));
+    assert.equal(next.sections.technicalSolution, "");
+    assert.equal(getUserTechnicalSolution(next), "");
+  }
 });
 
 test("用户已填写内容不被上传覆盖，手动清空后只使用新上传原文", () => {
@@ -999,7 +1063,9 @@ test("长表按原行完整传入分类服务，每批重复列标题，最后�
   state.sources[0].tables=[table];
   const tool=organizer(Array.from({length:10},()=>output()));
   await tool.organizeDisclosureMaterials({state,instruction:"解析附件"});
-  const batches=tool.calls.map(messages=>JSON.parse(messages[1][1]).tables[0]);
+  const payloads=tool.calls.map(messages=>JSON.parse(messages[1][1]));
+  const batches=payloads.flatMap(payload=>payload.tables ?? []);
+  assert.equal(payloads.filter(payload=>!payload.tables).length,1,"漏提复核只再发送一次正文");
   assert.ok(batches.length>1);
   assert.ok(batches.every((batch,i)=>batch.batch===i+1 && batch.total===batches.length && batch.tableId===id && batch.text.includes("C2=条件记录")));
   assert.equal(batches.map(batch=>batch.text).join("\n").match(/^R\d+\t/gm).length,150);

@@ -1,7 +1,7 @@
 import { createStructuredModel } from "@/infrastructure/ai/task-model";
 import { modelTimeout } from "@/infrastructure/ai/runtime-config";
 import { z } from "zod";
-import { compatibleStructuredOutput, deepSeekJsonModelKwargs } from "@/infrastructure/ai/structured-output";
+import { compatibleStructuredOutput } from "@/infrastructure/ai/structured-output";
 import { sectionKeySchema, type DisclosureState } from "../../../contracts";
 
 const findingsSchema = z.object({

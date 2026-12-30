@@ -10,7 +10,7 @@ import {
 import { compatibleTextOrJsonOutput } from "@/infrastructure/ai/text-or-json-output";
 import { candidateTextInstructions, decodeCandidateText, decodeReviewText, reviewTextInstructions } from "./text-format";
 import { optimizationBasisSchema, sectionLabels, type ModelResult, type OptimizationBasis } from "@/modules/disclosure/contracts";
-import { inspectTechnicalSolution } from "@/modules/disclosure/domain/technical-solution-policy";
+import { inspectSolutionInput, inspectTechnicalSolution } from "@/modules/disclosure/domain/technical-solution-policy";
 import type { UserChapterSection } from "@/modules/disclosure/domain/chapter-policy";
 import { formatOptimizedText, formatSummaryPoints, hasSummaryPoints } from "@/modules/disclosure/domain/optimized-text-format";
 import { extractQuantities, validateQuantityChecks } from "@/modules/disclosure/domain/quantity-evidence";
@@ -111,9 +111,10 @@ export async function buildDisclosureSectionSuggestion(
   const tables = input.tables || [];
   const tableData = tableContext(tables) || undefined;
   const generating = !input.userDraft?.trim();
-  const assessment = inspectTechnicalSolution(input.technicalSolution || "");
-  if (!assessment.ready && !(input.section === "techBackground" && input.context)) throw new Error(assessment.message);
   const isBackground = input.section === "techBackground";
+  // 效果和保护点在进入撰写服务前已统一评估，生成与事实复核不再按词汇筛选。
+  const assessment = (isBackground ? inspectTechnicalSolution : inspectSolutionInput)(input.technicalSolution || "");
+  if (!assessment.ready && !(isBackground && input.context)) throw new Error(assessment.message);
   const backgroundWithoutSolution = isBackground && !input.technicalSolution.trim();
   const scopeInstructions = backgroundWithoutSolution
     ? "当前是先填写技术背景的阶段，用户尚未输入技术方案。不得执行背景与技术方案的相关性比较，不得因technicalSolution为空而拒绝、要求先填方案、认定背景不相关或报告solutionConflict。仅依据context中的发明名称、技术领域和背景原稿，优化现有做法、技术问题及其原因和后果。不得倒推或编造本发明的实现方案。跨章节逻辑留到最后生成文档时检查。下文提及核心方案的校验只在实际提供方案时适用。"

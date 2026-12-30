@@ -143,11 +143,19 @@ test("单栏检索工作区与问答历史", async t => {
     assert.deepEqual(ipcQueries, [{ keywords: ["转速"], featureText: "温差调速", candidatesOnly: true }]);
     assert.equal(await recommended.isChecked(), false);
     const scope = feature.getByRole("checkbox", { name: /限定 IPC H01M10\/613/ });
-    await scope.check();
-    assert.equal(await feature.getByRole("button", { name: "优先匹配" }).getAttribute("aria-pressed"), "true");
-    assert.doesNotMatch(await page.locator('textarea[aria-label$=" 检索式"]').first().inputValue(), /H01M/);
-    await feature.getByRole("button", { name: "严格限定" }).click();
+    const types = feature.getByRole("group", { name: "检索式类型" });
+    const type = name => types.getByRole("checkbox", { name, exact: true });
+    const selectCombinedOnly = async () => {
+      await type("关键词 + IPC").check();
+      await type("仅关键词").uncheck();
+      await type("仅 IPC").uncheck();
+      assert.equal(await expressions.count(), 1);
+    };
     const expressions = page.locator('textarea[aria-label$=" 检索式"]');
+    await scope.check();
+    assert.ok(await type("仅关键词").isChecked());
+    assert.doesNotMatch(await expressions.first().inputValue(), /H01M/);
+    await selectCombinedOnly();
     assert.match(await expressions.first().inputValue(), /转速.*H01M/);
     const checkOther = async () => {
       const previous = await expressions.first().inputValue();
@@ -202,6 +210,7 @@ test("单栏检索工作区与问答历史", async t => {
     assert.equal(await option("G05D").count(), 0);
     assert.equal(await recommended.count(), 1);
     await scope.check();
+    await selectCombinedOnly();
     await addIpc.click();
     const code = page.getByRole("textbox", { name: /新 IPC 分类号/ });
     await code.fill("错误分类号");
@@ -251,7 +260,8 @@ test("单栏检索工作区与问答历史", async t => {
     assert.ok(await reset.isEnabled());
     await reset.click();
     assert.equal(await expressions.first().inputValue(), '("温差调速")');
-    assert.equal(await scope.isChecked(), false);
+    assert.ok(await scope.isChecked(), "重置恢复原始特征中的 IPC");
+    assert.deepEqual(await expressions.allTextContents(), ['("温差调速")', '("温差调速") AND (H01M10/613)', '(H01M10/613)']);
     assert.equal(await recommended.count(), 0);
     await switchPage("关键词");
     const popover = page.getByRole("dialog", { name: /添加关键词/ });
@@ -269,8 +279,8 @@ test("单栏检索工作区与问答历史", async t => {
     assert.deepEqual(ipcQueries.slice(-2).map(input => input.keywords).sort(), [["测温"], ["转速"]].sort());
     assert.ok(ipcQueries.every(input => input.keywords.length === 1 && input.keywords[0] !== "温差调速"));
     assert.equal(await option("G01D").count(), 1);
-    await feature.getByRole("button", { name: "严格限定" }).click();
     await option("G01D").check();
+    await selectCombinedOnly();
     assert.ok(await option("G01D").isChecked());
     assert.equal((await expressions.first().inputValue()).match(/G01D/g).length, 1);
     await option("G01D").uncheck();
@@ -282,6 +292,7 @@ test("单栏检索工作区与问答历史", async t => {
     assert.equal(await recommended.count(), 0);
     assert.equal(await option("G01D").count(), 1);
     await option("G01K").check();
+    await selectCombinedOnly();
     await switchPage("关键词");
     await add.click();
     await popover.getByRole("textbox").fill("待取消");

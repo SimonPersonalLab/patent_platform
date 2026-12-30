@@ -106,6 +106,7 @@ export function FigureTable({
               ”末尾，原图仍会保留。
             </DialogDescription>
           </DialogHeader>
+          {/* eslint-disable-next-line @next/next/no-img-element -- 附件由浏览器携带当前会话凭据直接加载。 */}
           <img
             src={url}
             className="mx-auto max-h-60 max-w-full object-contain"
