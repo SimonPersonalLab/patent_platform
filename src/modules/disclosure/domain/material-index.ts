@@ -110,12 +110,13 @@ export function indexedMaterialMessage(batch: IndexedMaterialBatch) {
 export function decodeIndexedExtraction(
   batch: IndexedMaterialBatch,
   output: unknown,
+  referenceRanges: Array<{ start: number; end: number }> = [],
 ) {
   const record =
     output && typeof output === "object"
       ? (output as Record<string, unknown>)
       : {};
-  const resolve = (value: unknown) => {
+  const resolve = (value: unknown, references: Array<{ start: number; end: number }> = []) => {
     const parsed = rangeSchema.safeParse(value);
     if (!parsed.success) return [];
     const byId = new Map(
@@ -141,6 +142,7 @@ export function decodeIndexedExtraction(
       previous = range.to;
     }
     return selected
+      .filter(({ start, end }) => !references.some(range => start < range.end && end > range.start))
       .map(({ start, end }) => ({
         sourceId: batch.document.id,
         quote: batch.document.text.slice(start, end).trim(),
@@ -153,7 +155,7 @@ export function decodeIndexedExtraction(
       : {};
   return {
     basicInfo: record.basicInfo,
-    technicalSolutionQuotes: resolve(record.technicalSolutionRanges),
+    technicalSolutionQuotes: resolve(record.technicalSolutionRanges, referenceRanges),
     chapterQuotes: {
       techBackground: resolve(chapters.techBackground),
       beneficialEffects: resolve(chapters.beneficialEffects),

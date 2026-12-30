@@ -6,7 +6,7 @@ import {
 } from "../contracts";
 import {
   resolveTechnicalSolutionQuotes,
-  inspectTechnicalSolution,
+  inspectSolutionInput,
 } from "./technical-solution-policy";
 import {
   isCleanExtractedBasicInfo,
@@ -47,6 +47,8 @@ const aliases: Record<SectionKey, string[]> = {
   ],
   technicalSolution: [
     "技术方案",
+    "核心技术方案",
+    "核心技术方案与实施方式",
     "本发明的技术方案",
     "本发明技术方案",
     "本申请的技术方案",
@@ -183,8 +185,42 @@ function heading(line: string) {
   };
 }
 
+function referenceBoundary(line: string) {
+  const name = compact(line);
+  if (/参考文献|对比文件|参考专利/.test(name)) return true;
+  if (/本发明|本申请/.test(name)) return false;
+}
+
+/** 按原文位置标记参考资料，避免模型补提时把对比文件中的方案认作用户原文。 */
+export function materialReferenceRanges(text: string) {
+  const ranges: Array<{ start: number; end: number }> = [];
+  if (!/参考文献|对比文件|参考专利/.test(compact(text))) return ranges;
+  let start: number | undefined;
+  let offset = 0;
+  for (const line of text.split(/(?<=\n)/)) {
+    const reference = heading(line.trimEnd()) ? referenceBoundary(line) : undefined;
+    if (reference) start ??= offset;
+    else if (reference === false && start !== undefined) {
+      ranges.push({ start, end: offset });
+      start = undefined;
+    }
+    offset += line.length;
+  }
+  if (start !== undefined) ranges.push({ start, end: text.length });
+  return ranges;
+}
+
 export function isMaterialHeading(text: string): boolean {
   return heading(text) !== null;
+}
+
+/** 这里只确认有可提取的正文，是否足以支撑后续撰写由完整度评估判断。 */
+export function hasSolutionMaterial(text: string) {
+  return text.split(/\r?\n/).some(line => {
+    const parsed = heading(line);
+    const body = parsed ? line.slice(parsed.contentStart) : line;
+    return !isMaterialPlaceholder(body) && inspectSolutionInput(body).ready;
+  });
 }
 
 /** 按标题截取来源中的连续片段，正文中的符号、换行、参数和步骤不做改写。 */
@@ -232,9 +268,7 @@ export function extractDisclosureSections(state: DisclosureState): ModelResult {
             ].includes(current)))
       ) {
         flush(offset);
-        const name = compact(line);
-        if (/参考文献|对比文件|参考专利/.test(name)) reference = true;
-        else if (/本发明|本申请/.test(name)) reference = false;
+        reference = referenceBoundary(line) ?? reference;
         current = found.section;
         start = offset + found.contentStart;
       }
@@ -286,7 +320,7 @@ export function extractDisclosureSections(state: DisclosureState): ModelResult {
       continue;
     }
     if (section === "technicalSolution") {
-      if (inspectTechnicalSolution(content).ready || tablePlacementsForQuotes(state, section, sourceQuotes).length)
+      if (hasSolutionMaterial(content) || tablePlacementsForQuotes(state, section, sourceQuotes).length)
         technicalSolutionQuotes = sourceQuotes;
     } else
       patches.push({

@@ -60,8 +60,10 @@ function runPoll(state) {
   state.report.id ??= "running-task";
   const poll = find(source, (node) => ts.isCallExpression(node) && node.expression.getText(source) === "useEffect" && node.arguments[0]?.getText(source).includes("setTimeout(refresh"));
   const saving = find(source, node => ts.isVariableDeclaration(node) && node.name.getText(source) === "savingFormula");
+  const request = find(source, node => ts.isVariableDeclaration(node) && node.name.getText(source) === "pollReport");
   const code = ts.transpileModule(`const pending = report.pendingApproval;
     const ${saving.getText(source)};
+    const ${request.getText(source)};
     globalThis.run = ${poll.arguments[0].getText(source)}`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   vm.runInNewContext(code, state);
   return state.run();
@@ -112,9 +114,10 @@ test("生成检索式时轮询断网会隐藏进度条并提示，重连后清�
     active: true, busy: false, cancellingReport: false, activeConversationId: "conversation", AbortController,
     report: { status: "active", currentStage: "prepare-report-strategy" }, formulaStage: null,
     setTimeout(fn) { refresh = fn; return 1; }, clearTimeout() {},
-    operation: { request: async () => { throw new Error("offline"); } },
+    fetch: async () => { throw new Error("offline"); },
     setReport(value) { report = value; }, setError(value) { error = value; },
   };
+  context.operation = { request: (...args) => context.fetch(...args) };
   const cleanup = runPoll(context);
   const stage = find(source, node => ts.isVariableDeclaration(node) && node.name.getText(source) === "progressStage");
   await refresh();
@@ -122,7 +125,7 @@ test("生成检索式时轮询断网会隐藏进度条并提示，重连后清�
   context.error = error;
   assert.equal(vm.runInNewContext(stage.initializer.getText(source), context), null);
   const ready = { status: "awaiting_approval", pendingApproval: { kind: "strategy" } };
-  context.operation.request = async () => ({ ok: true, json: async () => ({ report: ready }) });
+  context.fetch = async () => ({ ok: true, json: async () => ({ report: ready }) });
   await refresh();
   assert.equal(error, "");
   assert.equal(report, ready);

@@ -20,7 +20,7 @@ import {
 import { checkDisclosure } from "../domain/quality";
 import {
   getUserTechnicalSolution,
-  inspectTechnicalSolution,
+  inspectSolutionInput,
   isTechnicalSolutionPolish,
 } from "../domain/technical-solution-policy";
 import {
@@ -206,7 +206,7 @@ export async function executeDisclosure(
         if (section === "technicalSolution" && command.action === "accept") {
           const original = getUserTechnicalSolution(state);
           if (
-            !inspectTechnicalSolution(original).ready ||
+            !inspectSolutionInput(original).ready ||
             !isTechnicalSolutionPolish(original, content) ||
             (suggestion?.solutionBlocks &&
               suggestion.solutionBlocks.map((block) => block.content).join("\n") !== content)
@@ -311,7 +311,7 @@ export async function executeDisclosure(
       state.suggestions = state.suggestions.filter(
         (patch) =>
           patch.section !== "technicalSolution" ||
-          (inspectTechnicalSolution(getUserTechnicalSolution(state)).ready &&
+          (inspectSolutionInput(getUserTechnicalSolution(state)).ready &&
             isTechnicalSolutionPolish(
               getUserTechnicalSolution(state),
               patch.content,

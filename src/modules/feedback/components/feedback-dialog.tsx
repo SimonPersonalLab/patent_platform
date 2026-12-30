@@ -238,13 +238,13 @@ export function FeedbackDialog({ module }: { module: string }) {
                         className="relative min-w-0 rounded-md border p-1"
                       >
                         {/* Local object URLs are revoked when the selection changes. */}
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
                         <a
                           href={previews[index]}
                           target="_blank"
                           rel="noreferrer"
                           aria-label={`查看截图 ${image.name}`}
                         >
+                          {/* eslint-disable-next-line @next/next/no-img-element -- 直接预览用户选择的图片，保持原图尺寸和本地地址。 */}
                           <img
                             src={previews[index]}
                             alt={`测试截图：${image.name}`}

@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { v4 as uuidv4 } from "uuid";
 
 export const isOperationAbort = (error: unknown) =>
@@ -32,7 +32,7 @@ export function useCancellableOperation() {
   const finish = (operation: ReturnType<typeof begin>) => {
     if (current.current === operation) current.current = null;
   };
-  const request: typeof fetch = async (input, init) => {
+  const request = useCallback<typeof fetch>(async (input, init) => {
     const operation = current.current;
     operation?.controller.signal.throwIfAborted();
     const headers = new Headers(init?.headers);
@@ -69,7 +69,7 @@ export function useCancellableOperation() {
     }
     operation?.controller.signal.throwIfAborted();
     return response;
-  };
+  }, []);
   const cancel = async () => {
     const operation = current.current;
     if (!operation) return;

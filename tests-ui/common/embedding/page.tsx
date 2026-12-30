@@ -372,6 +372,7 @@ export default function EmbeddingPage() {
                           </Button>
                         </div>
                         <div className="p-4 flex justify-center items-center min-h-[200px]">
+                          {/* eslint-disable-next-line @next/next/no-img-element -- 直接预览用户选择的图片，保持原图尺寸和本地地址。 */}
                           <img
                             src={imageInput}
                             alt="preview"

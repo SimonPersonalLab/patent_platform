@@ -26,7 +26,6 @@ import { z } from "zod";
 import {
   jsonResponseFormat,
   structuredSchemaPrompt,
-  deepSeekJsonModelKwargs,
 } from "@/infrastructure/ai/structured-output";
 import { getVisionModelConfig } from "@/infrastructure/ai/vision-model-config";
 import {
@@ -162,7 +161,6 @@ function getModel(useVision = false, parsing = false) {
       timeout: modelTimeout("AI_TEXT_TIMEOUT_MS", 120000, 300000),
       maxRetries: 0,
     });
-  const config = getVisionModelConfig();
   return createVisionModel({
     temperature: 0,
     timeout: useVision

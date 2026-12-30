@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { reviewForChapters } from "@/modules/disclosure/server/chapter-review";
+import { chapterReviewDecision } from "@/modules/disclosure/domain/solution-findings";
 import { streamProtectionPoints } from "../../../../src/modules/disclosure/server/services/pre-protection-point-generation/service";
 
 export const dynamic = "force-dynamic";
@@ -21,6 +23,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const review = await reviewForChapters(technicalSolution);
+    const decision = chapterReviewDecision(review);
+    if (!decision.ready)
+      return NextResponse.json({ error: decision.message }, { status: "error" in review && review.retryable !== false ? 503 : 422 });
     const encoder = new TextEncoder();
 
     const stream = await streamProtectionPoints({
@@ -47,6 +53,7 @@ export async function POST(request: NextRequest) {
     return new Response(readable, {
       headers: {
         "Content-Type": "text/plain; charset=utf-8",
+        ...(decision.message ? { "X-Solution-Completeness": "partial" } : {}),
         "Cache-Control": "no-cache",
         Connection: "keep-alive",
         "X-Accel-Buffering": "no",

@@ -1,4 +1,4 @@
-import { modelTimeout, auxiliaryModelTimeoutMs } from "@/infrastructure/ai/runtime-config";
+import { auxiliaryModelTimeoutMs } from "@/infrastructure/ai/runtime-config";
 import { z } from "zod";
 import { searchFormulaAgent } from "@/modules/patent-search/server/agents/search-formula-agent";
 import { normalizeKeywordGroups } from "@/modules/patent-search/domain/formula-builder";

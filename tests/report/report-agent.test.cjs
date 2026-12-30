@@ -622,7 +622,8 @@ test("检索后等待明确勾选，按所选范围比对，重试保留选篇",
       calls.push("整体");
       return [{ category: "A" }, { category: "REVIEW_REQUIRED" }];
     };
-    const overall = await classify.execute({ inputData: routingInput });
+    const overall = await classify.execute({ inputData: { ...routingInput, claimParseIssues: ["旧版解析异常"] } });
+    assert.equal(overall.claimParseIssues, undefined, "重新比对后清除过期的解析提醒");
     assert.deepEqual(calls, ["整体"]);
     assert.equal(overall.classificationV2, undefined);
     calls.length = 0;

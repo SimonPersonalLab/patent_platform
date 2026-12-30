@@ -21,7 +21,7 @@ import {
 } from "@/shared/ui/select";
 import { Alert, AlertDescription, AlertTitle } from "@/shared/ui/alert";
 import { Badge } from "@/shared/ui/badge";
-import { Search, Eraser, Info, ChevronLeft, ChevronRight, Copy } from "lucide-react";
+import { Search, Eraser, Info, ChevronLeft, ChevronRight } from "lucide-react";
 import { toast } from "sonner";
 import { formatPublicationNumber } from "@/modules/patents/domain/patent-number";
 

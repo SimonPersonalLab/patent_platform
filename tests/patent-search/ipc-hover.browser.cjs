@@ -70,8 +70,12 @@ test("检索时可以悬停、键盘浏览及触屏查看 IPC 完整路径，预
   const formula = page.locator('[aria-label$=" 检索式"][readonly]');
   assert.doesNotMatch(await formula.inputValue(), /H01M/);
   await page.setViewportSize({ width: 375, height: 812 });
-  await page.getByRole("button", { name: "严格限定" }).click();
   await codeChoice.check();
+  const types = page.getByRole("group", { name: "检索式类型" });
+  await types.getByRole("checkbox", { name: "关键词 + IPC" }).check();
+  await types.getByRole("checkbox", { name: "仅关键词" }).uncheck();
+  await types.getByRole("checkbox", { name: "仅 IPC" }).uncheck();
+  assert.equal(await formula.count(), 1);
   assert.equal(await formula.inputValue(), '("电池") AND (' + code + ")");
   await trigger.tap();
   await checkPath();
@@ -92,7 +96,8 @@ test("检索时可以悬停、键盘浏览及触屏查看 IPC 完整路径，预
   await page.goto("/report?conversationId=history");
   const search = page.getByRole("region", { name: "检索信息" });
   await search.getByText(state.generatedFormula, { exact: true }).waitFor();
-  assert.doesNotMatch(await search.innerText(), /IPC\/CPC|筛选内容|实用新型/);
+  assert.match(await search.innerText(), /申请人 筛选内容.*实用新型/);
+  assert.doesNotMatch(await search.innerText(), /IPC\/CPC/);
   assert.equal(await trigger.count(), 0);
   assert.equal(await page.getByRole("button", { name: "下载 Word 文件" }).count(), 1);
   await page.getByRole("button", { name: "提案评估", exact: true }).click();

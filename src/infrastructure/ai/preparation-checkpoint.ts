@@ -22,11 +22,13 @@ export async function preparationCheckpoint<T>(stage: string, input: unknown, pa
   options: { scope?: string; directory?: string; reusable?: (value: T) => boolean; firstResultWins?: boolean } = {}): Promise<T> {
   const scope = options.scope || scopes.getStore();
   if (!scope) return action();
+  // 缓存只在运行时生成，文件名来自哈希或下方严格过滤的目录项。
   const directory = options.directory || path.join(process.cwd(), "output", ".preparation-checkpoints");
-  const file = path.join(directory, `${hash(["checkpoint-v1", scope, stage, preparationModelIdentity(), input])}.json`);
+  const cachePath = (base: string) => path.format({ dir: directory, base });
+  const file = cachePath(`${hash(["checkpoint-v1", scope, stage, preparationModelIdentity(), input])}.json`);
   assertOperationActive();
   try {
-    const saved = JSON.parse(await readFile(file, "utf8"));
+    const saved = JSON.parse(await readFile(/* turbopackIgnore: true */ file, "utf8"));
     if (saved.expires > Date.now()) {
       const value = parse(saved.value);
       if (!options.reusable || options.reusable(value)) {
@@ -53,7 +55,7 @@ export async function preparationCheckpoint<T>(stage: string, input: unknown, pa
         catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
         let existing: { value: T } | undefined;
         try {
-          const saved = JSON.parse(await readFile(file, "utf8"));
+          const saved = JSON.parse(await readFile(/* turbopackIgnore: true */ file, "utf8"));
           if (saved.expires > Date.now()) {
             const prior = parse(saved.value);
             if (!options.reusable || options.reusable(prior)) existing = { value: prior };
@@ -66,11 +68,11 @@ export async function preparationCheckpoint<T>(stage: string, input: unknown, pa
       if (!published) throw new Error("最终提取结果发布竞争，保留本次结果。");
     } else await rename(temporary, file);
     // 有界、按需清理；多进程清理竞争不影响处理结果。
-    const names = (await readdir(directory)).filter(name => /^[a-f0-9]{64}\.json$/.test(name));
-    const entries = await Promise.all(names.map(async name => ({ name, modified: (await stat(path.join(directory, name)).catch(() => null))?.mtimeMs || 0 })));
+    const names = (await readdir(/* turbopackIgnore: true */ directory)).filter(name => /^[a-f0-9]{64}\.json$/.test(name));
+    const entries = await Promise.all(names.map(async name => ({ name, modified: (await stat(cachePath(name)).catch(() => null))?.mtimeMs || 0 })));
     entries.sort((a, b) => b.modified - a.modified);
     await Promise.all(entries.filter((entry, index) => index >= 100 || entry.modified < Date.now() - 86400000)
-      .map(entry => unlink(path.join(directory, entry.name)).catch(() => {})));
+      .map(entry => unlink(cachePath(entry.name)).catch(() => {})));
   } catch { assertOperationActive(); /* 存储失败不使有效提取失败。 */ }
   finally { await unlink(temporary).catch(() => {}); }
   return value;

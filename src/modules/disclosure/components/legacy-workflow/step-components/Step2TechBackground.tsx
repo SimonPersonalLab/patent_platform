@@ -2,7 +2,6 @@
 
 import React from "react";
 import { Button } from "@/shared/ui/button";
-import { cn } from "@/shared/utils";
 import { Sparkles, RefreshCw } from "lucide-react";
 import { Textarea } from "@/shared/ui/textarea";
 import { useDisclosureContext } from "../context";

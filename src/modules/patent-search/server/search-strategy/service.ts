@@ -9,7 +9,6 @@ import {
 import { recommendIPC } from "@/modules/patent-search/server/services/search-formula-generation/service";
 import { normalizeKeywordGroups } from "@/modules/patent-search/domain/formula-builder";
 import {
-  getDisclosureKeywordSource,
   disclosureSearchLimits,
 } from "@/modules/patent-search/domain/keyword-policy";
 import { groupSearchKeywords } from "./keyword-grouping";

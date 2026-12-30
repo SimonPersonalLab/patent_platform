@@ -122,6 +122,7 @@ export function SearchFormulaWorkflow({
   onSaved?: (id: string) => void;
 }) {
   const operation = useCancellableOperation();
+  const readHistory = operation.request;
   const router = useRouter();
   const searchParams = useSearchParams();
   const requestedConversationId = embedded
@@ -236,7 +237,7 @@ export function SearchFormulaWorkflow({
     setIsRestoring(true);
     const restoreFromSidebar = async () => {
       try {
-        const response = await operation.request(
+        const response = await readHistory(
           `/api/agent/conversations/${encodeURIComponent(requestedConversationId)}`,
         );
         const data = await response.json();
@@ -284,7 +285,7 @@ export function SearchFormulaWorkflow({
     return () => {
       active = false;
     };
-  }, [requestedConversationId]);
+  }, [requestedConversationId, readHistory]);
   const parseDisclosure = async (file?: File) => {
     if (isParsing) return;
     if (inputMode === "text" && (disclosureText.trim().length < 20 || disclosureText.trim().length > 120000)) return showError("请输入 20 至 120000 字的技术方案文本。");

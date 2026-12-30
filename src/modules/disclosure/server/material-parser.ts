@@ -1,6 +1,6 @@
 import { withPreparationBudget } from "@/modules/patent-search/server/preparation-budget";
 import { documentTimeoutMs } from "@/infrastructure/ai/runtime-config";
-import { PDFParse } from "pdf-parse";
+import { createPdfParser, PdfRuntimeError } from "./pdf-parser";
 import { extractMultimodalDisclosure } from "./services/disclosure-parse/multimodal-parser";
 import { extractNamedDocxImages } from "./docx-figures";
 import { normalizePatentSpecification } from "../domain/patent-specification";
@@ -27,6 +27,7 @@ async function readDocument(input: { fileName: string; buffer: Buffer; cacheScop
     return await withPreparationBudget(() => extractMultimodalDisclosure({...input,...(policy?{allowPartial:true,skipTextOnly:true}:{})},policy?{onProgress:policy.onProgress}:{}), documentTimeoutMs());
   } catch (error) {
     assertOperationActive();
+    if (error instanceof PdfRuntimeError) throw error;
     throw new DisclosureParseInputError(error instanceof Error ? error.message : "文档多模态解析失败，请重试。", 422);
   }
 }
@@ -55,7 +56,7 @@ export async function extractPdfDisclosureUpload(buffer: Buffer, imageLimit: num
   if (!isPdf(buffer)) throw new Error("上传文件不是有效的 PDF");
   const material = await extractDisclosureWritingMaterial({ fileName: "material.pdf", buffer, cacheScope });
   if (imageLimit === undefined) return { ...material, images: [], warnings: material.warnings };
-  const parser = new PDFParse({ data: buffer });
+  const parser = await createPdfParser(buffer);
   try {
     // 仅提取可编辑的附图资产；正文和表格已经由多模态模型读取。
     const info = await parser.getInfo();

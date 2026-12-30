@@ -249,6 +249,82 @@ test("交底书术语、单图检查和附件提取反馈", async t => {
     assert.ok(await page.evaluate(() => window.dispatchEvent(new Event("beforeunload", { cancelable: true }))));
   });
 
+  await t.test("材料中的短句直接显示原文和自动评估，查看追问不触发润色，编辑后不沿用旧评估", async t => {
+    const text = "挡片嵌入止动槽内，阻止滑杆回退。";
+    const page = await open(t, 2, {
+      setup(state) {
+        state.sources = [{ id: "upload", label: "止动结构.docx", text: "核心技术方案\n" + text }];
+        state.technicalSolutionQuotes = [{ sourceId: "upload", quote: text }];
+        state.sections.technicalSolution = text;
+        state.chapterReview = { text, tableIds: [], result: {
+          completeness: { level: "partial", reason: "已说明止动原理。", missingItems: ["止动槽位于哪个部件？"] },
+        }};
+      },
+    });
+    const field = page.locator("#solution-editor");
+    assert.equal(await field.inputValue(), text);
+    await button(page, "查看方案补充建议").click();
+    const review = page.getByRole("region", { name: "方案完整度" });
+    await review.getByText("止动槽位于哪个部件？").waitFor();
+    assert.equal(await field.inputValue(), text);
+    await field.fill(text + "止动槽开设于滑杆上。");
+    await review.waitFor({ state: "hidden" });
+  });
+
+  await t.test("短方案允许润色，检测失败可重试，空泛和过期的评估不会展示为有效建议", async t => {
+    let requests = 0;
+    const text = "棘爪啮合。然后，卷筒止转。";
+    const page = await open(t, 2, {
+      setup(state) {
+        state.sections.technicalSolution = text;
+        state.sources.push({ id: "manual", label: "用户编辑：technicalSolution", text });
+      },
+      command(input, state, task) {
+        assert.equal(input.action, "optimize-solution");
+        requests++;
+        const output = {
+          facts: [], questions: [], issues: [], reply: "已完成",
+          patches: [{ section: "technicalSolution", content: text.replace("然后", "随后"), reason: "校对" }],
+        };
+        if (requests === 2) {
+          output.issues.push({ section: "technicalSolution", severity: "warning", message: "问题检测工具暂未完成，模型服务暂时不可用（HTTP 500）。" });
+        } else {
+          output.solutionCompleteness = {
+            level: requests === 1 ? "partial" : "vague", reason: "请核对止转机构的啮合关系。",
+            missingItems: ["棘爪与哪个部件啮合？"],
+          };
+        }
+        task.state = applyModelResult(state, output, input);
+      },
+    });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const field = page.locator("#solution-editor");
+    const run = button(page, "问题检测与优化");
+    const review = page.getByRole("region", { name: "方案完整度" });
+    await field.fill("！！！");
+    await run.click();
+    await page.getByText(/请填写技术方案正文/).waitFor();
+    assert.equal(requests, 0);
+    await field.fill(text);
+    await run.click();
+    await review.getByText("部分完整").waitFor();
+    await review.getByText("棘爪与哪个部件啮合？").waitFor();
+    await button(page, "查看语言优化建议").waitFor();
+    assert.equal(await field.inputValue(), text);
+    await run.click();
+    await page.getByText("本次完整度暂未评估").waitFor();
+    assert.equal(await review.count(), 0);
+    assert.ok(await button(page, "查看语言优化建议").isVisible());
+    await button(page, "重新检测与优化").click();
+    await review.getByText("需补充具体做法").waitFor();
+    assert.equal(await button(page, "查看语言优化建议").count(), 0);
+    assert.equal(await field.inputValue(), text);
+    await field.fill(text + "棘爪与棘轮啮合。");
+    await page.getByText(/技术方案已修改/).waitFor();
+    assert.equal(await review.count(), 0);
+    assert.equal(requests, 3);
+  });
+
   await t.test("进入方案页、提取术语和编辑保存不覆盖上次检测，主动复检成功后才替换", async t => {
     const actions = [];
     const issue = message => ({ section: "technicalSolution", severity: "warning", message });
@@ -472,6 +548,40 @@ test("交底书术语、单图检查和附件提取反馈", async t => {
     assert.deepEqual(actions, ["revise", "dismiss-suggestion"]);
   });
 
+  await t.test("专业短句可生成两章，评估出错可重试，部分完整时提醒核对，空泛时返回方案补充", async t => {
+    const calls = [];
+    const page = await open(t, 3, {
+      setup(state) {
+        state.sections.technicalSolution = "棘爪与棘轮啮合，限制卷筒反转。";
+        state.sections.beneficialEffects = "防止卷筒反转。";
+        state.sources.push({ id: "user", label: "用户编辑：technicalSolution", text: state.sections.technicalSolution });
+      },
+      command(input, state, task) {
+        calls.push(input.action);
+        const chapterReview = [
+          { error: "核心技术方案完整度评估未完成，HTTP 503。请重试。" },
+          { completeness: { level: "partial", reason: "已知啮合关系。", missingItems: ["棘爪如何复位？"] } },
+          { completeness: { level: "vague", reason: "只有目的。", missingItems: ["具体采用何种止转机构？"] } },
+        ][calls.length - 1];
+        task.state = applyModelResult(state, {
+          reply: "本次测试", facts: [], questions: [], issues: [], chapterReview,
+          patches: calls.length === 2 ? [{ section: "beneficialEffects", content: "限制卷筒的反向转动。", reason: "测试" }] : [],
+        }, input);
+      },
+    });
+    await button(page, "一键生成两章").click();
+    await page.getByText(/完整度评估未完成.*503/).waitFor();
+    await button(page, "重试评估并生成").click();
+    await page.getByText(/生成依据可能不充分.*棘爪如何复位/).waitFor();
+    await button(page, "确认并替换原文").waitFor();
+    await button(page, "AI 优化").click();
+    await page.getByText(/具体采用何种止转机构/).waitFor();
+    assert.equal(await page.locator("#section-beneficialEffects").inputValue(), "防止卷筒反转。");
+    assert.deepEqual(calls, ["generate-benefits", "generate-benefits", "revise"]);
+    await button(page, "返回技术方案").click();
+    await page.locator("#solution-editor").waitFor();
+  });
+
   await t.test("两个页签保留各自原文，生成两章建议后分别采用和忽略，手机可查看方案", async t => {
     const actions = [];
     const page = await open(t, 3, {
@@ -485,6 +595,7 @@ test("交底书术语、单图检查和附件提取反馈", async t => {
         if (input.action === "generate-benefits") {
           task.state = applyModelResult(state, {
             reply: "建议已生成", facts: [], questions: [], issues: [],
+            chapterReview: { completeness: { level: "complete", reason: "已说明温差与流量关系。", missingItems: [] } },
             patches: [
               { section: "beneficialEffects", content: "减少泵的能量损耗。", reason: "测试" },
               { section: "protectionPoints", content: "循环泵与控制器的配合方式。", reason: "测试" },

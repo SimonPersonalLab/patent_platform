@@ -8,7 +8,7 @@ import { HumanMessage, SystemMessage } from "@langchain/core/messages";
 import { getVisionModelConfig } from "@/infrastructure/ai/vision-model-config";
 import { assertOperationActive } from "@/infrastructure/operations/cancellation";
 import { recordProcessError, traceStage } from "@/infrastructure/observability/process-trace";
-import { jsonResponseFormat, parseStructuredResponse, structuredSchemaPrompt, deepSeekJsonModelKwargs } from "@/infrastructure/ai/structured-output";
+import { jsonResponseFormat, parseStructuredResponse, structuredSchemaPrompt } from "@/infrastructure/ai/structured-output";
 import { preparationCall, preparationSignal, withPreparationBudget } from "@/modules/patent-search/server/preparation-budget";
 import { describeVisualError, withVisualRetry } from "./visual-retry";
 import { renderDisclosurePages, type DisclosurePageImage } from "./page-renderer";

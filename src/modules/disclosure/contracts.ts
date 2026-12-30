@@ -181,6 +181,17 @@ export const figureRequirementsSchema = z.array(z.object({
   type: z.enum(["engineering", "flowchart"]),
   quote: z.string().trim().min(4).max(300),
 })).max(2);
+export const solutionCompletenessSchema = z.object({
+  level: z.enum(["vague", "partial", "complete"]),
+  reason: z.string().trim().min(1).max(300),
+  missingItems: z.array(z.string().trim().min(1).max(200)).max(5),
+}).refine(({ level, missingItems }) => (level === "complete") === (missingItems.length === 0));
+export type SolutionCompleteness = z.infer<typeof solutionCompletenessSchema>;
+const chapterReviewSchema = z.union([
+  z.object({ completeness: solutionCompletenessSchema }),
+  z.object({ error: z.string().min(1).max(1000), retryable: z.boolean().optional() }),
+]);
+export type ChapterReview = z.infer<typeof chapterReviewSchema>;
 const backgroundProblemDetectionSchema = z.object({
   text: sectionsSchema.shape.techBackground,
   issues: z.array(z.string().max(2000)).max(12),
@@ -228,6 +239,8 @@ export const modelResultSchema = z.object({
   patches: z.array(patchSchema).max(8),
   issues: z.array(issueSchema).max(40),
   figureRequirements: figureRequirementsSchema.optional(),
+  solutionCompleteness: solutionCompletenessSchema.optional(),
+  chapterReview: chapterReviewSchema.optional(),
   backgroundProblemDetection: backgroundProblemDetectionSchema.optional(),
   materialExtractionIssue: issueSchema.nullable().optional(),
   technicalSolutionQuotes: technicalSolutionQuotesSchema.optional(),
@@ -297,6 +310,15 @@ export const stateSchema = z.object({
     sections: sectionsSchema,
     tableIds: z.array(z.string().uuid()).optional(),
     figureRequirements: figureRequirementsSchema.optional(),
+    completeness: solutionCompletenessSchema.optional(),
+  }).optional(),
+  // 复检失败时保留上次完整快照，防止刷新后误认为上次结果来自本轮。
+  solutionDetectionFailure: z.string().max(2000).optional(),
+  // 章节生成前的评估不替换用户主动检测的问题、引文和附图要求。
+  chapterReview: z.object({
+    text: sectionsSchema.shape.technicalSolution,
+    tableIds: z.array(z.string().uuid()),
+    result: chapterReviewSchema,
   }).optional(),
   backgroundProblemDetection: backgroundProblemDetectionSchema.optional(),
   materialExtractionIssue: issueSchema.nullable().optional(),

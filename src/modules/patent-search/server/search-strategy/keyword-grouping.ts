@@ -4,7 +4,6 @@ import { auxiliaryModelTimeoutMs } from "@/infrastructure/ai/runtime-config";
 import { z } from "zod";
 import {
   structuredSchemaPrompt,
-  deepSeekJsonModelKwargs,
 } from "@/infrastructure/ai/structured-output";
 import { strictJsonFormat } from "../output-format";
 

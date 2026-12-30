@@ -11,7 +11,6 @@ import { reportClassificationProgress } from "../../classification-progress";
 import {
   referenceSchema,
   metricsSchema,
-  decisionAuditSchema,
   comparisonSummarySchema,
   yCombinationAnalysisSchema,
   documentClassificationInputSchema,
@@ -22,7 +21,6 @@ import {
 export * from "@/modules/report/contracts/classification";
 import {
   usesJsonObject,
-  deepSeekJsonModelKwargs,
   jsonResponseFormat,
   structuredSchemaPrompt,
   StructuredOutputError,
@@ -1228,33 +1226,14 @@ export function parseDocumentClassificationResponse(
   });
 }
 
-const abstractScreeningSchema = z.object({
-  documents: z.array(
-    z.object({
-      id: z.string(),
-      proceed: z.boolean(),
-      reason: z.string(),
-      matchedFeatureIds: z.array(z.string()).default([]),
-    }),
-  ),
-});
-
-export type CandidateScreening = z.infer<
-  typeof abstractScreeningSchema
->["documents"][number];
+export type CandidateScreening = {
+  id: string;
+  proceed: boolean;
+  reason: string;
+  matchedFeatureIds: string[];
+};
 
 type Reference = z.infer<typeof referenceSchema>;
-
-function buildReferenceSections(reference: Reference) {
-  return {
-    id: reference.id,
-    abstract: reference.abstract.slice(0, 20_000),
-    claims: reference.claims.slice(0, 80_000),
-    description: reference.description.slice(0, 120_000),
-    drawings: reference.drawings.slice(0, 40_000),
-    availableSections: reference.availableSections,
-  };
-}
 
 function getModel(extraction = false) {
   // 上层已有一次有界重试，SDK再重试会挤占整份报告的总预算。
@@ -1337,7 +1316,7 @@ export function normalizeCandidateScreening(
 
 function createScreenedOutResult(
   reference: Reference,
-  screening: z.infer<typeof abstractScreeningSchema>["documents"][number],
+  screening: CandidateScreening,
 ): DocumentClassificationResult {
   const abstractScreening = reference.abstract.trim()
     ? "摘要不相关"

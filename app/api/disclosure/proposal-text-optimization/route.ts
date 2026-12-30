@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { streamProposalText } from "../../../../src/modules/disclosure/server/services/proposal-text-optimization/service";
 import {
-  inspectTechnicalSolution,
+  inspectSolutionInput,
   TechnicalSolutionPolicyError,
 } from "@/modules/disclosure/domain/technical-solution-policy";
 
@@ -13,7 +13,7 @@ export async function POST(request: NextRequest) {
     const { text, optimizationType } = body;
 
     // 检查必填字段
-    const assessment = inspectTechnicalSolution(
+    const assessment = inspectSolutionInput(
       typeof text === "string" ? text : "",
     );
     if (!assessment.ready) {

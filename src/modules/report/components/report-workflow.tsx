@@ -1,13 +1,12 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import { useEventCallback } from "@/shared/hooks/use-event-callback";
 import { Button } from "@/shared/ui/button";
 import { cn } from "@/shared/utils";
 import {
   ArrowLeft,
   ArrowRight,
-  Check,
-  Copy,
   FileText,
   Tags,
   BookOpen,
@@ -24,7 +23,6 @@ import {
   Sparkles,
 } from "lucide-react";
 import { Textarea } from "@/shared/ui/textarea";
-import { Input } from "@/shared/ui/input";
 import { IpcCodeBadge, useIpcMeanings } from "@/modules/patent-search/components/ipc-code-editor";
 import {
   Select,
@@ -207,7 +205,6 @@ export function ReportWorkflow({ fileName, onBack }: ReportWorkflowProps) {
   const [generatedFormula, setGeneratedFormula] = useState<string>("");
 
   // Step 3: 检索相关文件
-  const [selectedPatents, setSelectedPatents] = useState<string[]>([]);
   const [isSearching, setIsSearching] = useState(false);
   const [searchResults, setSearchResults] = useState<PatentItem[]>([]);
   const [originalSearchResults, setOriginalSearchResults] = useState<
@@ -229,26 +226,20 @@ export function ReportWorkflow({ fileName, onBack }: ReportWorkflowProps) {
     "A" | "B" | "C" | "不通过" | ""
   >("");
   const [conclusion, setConclusion] = useState("");
-  const [enforcementability, setEnforcementability] = useState<
-    "高" | "低" | "无" | ""
-  >("");
-
-  // Step 5: 预览与导出
-  const [reportGenerated, setReportGenerated] = useState(false);
-
-  // Auto-generate formula when entering step 2
-  useEffect(() => {
+  // 只在进入步骤或切换模板时自动生成，保留用户对生成结果的编辑。
+  const generateOnEntry = useEventCallback(() => {
     if (step === 2 && selectedTemplate && !generatedFormula) {
       generateFormula(selectedTemplate);
     }
-  }, [step, selectedTemplate]);
+  });
+  useEffect(() => { generateOnEntry(); }, [step, selectedTemplate, generateOnEntry]);
 
-  // Auto-search when entering step 3
-  useEffect(() => {
+  const searchOnEntry = useEventCallback(() => {
     if (step === 3 && searchResults.length === 0 && !isSearching) {
       handleSearch();
     }
-  }, [step]);
+  });
+  useEffect(() => { searchOnEntry(); }, [step, searchOnEntry]);
 
   // IPC handlers
   const handleIPCInputChange = (value: string) => {
@@ -355,14 +346,6 @@ export function ReportWorkflow({ fileName, onBack }: ReportWorkflowProps) {
     setSearchResults([...originalSearchResults]);
   };
 
-  const togglePatentSelection = (id: string) => {
-    if (selectedPatents.includes(id)) {
-      setSelectedPatents(selectedPatents.filter((pid) => pid !== id));
-    } else {
-      setSelectedPatents([...selectedPatents, id]);
-    }
-  };
-
   // Manual trigger for conclusion generation
   const handleAutoGenerateConclusion = () => {
     const conclusionText =
@@ -374,11 +357,6 @@ export function ReportWorkflow({ fileName, onBack }: ReportWorkflowProps) {
       (vehicleApplication ? `【车型应用】适用于相关车型\n\n` : "") +
       `【提案等级】${proposalGrade || "未评级"}${proposalGrade === "A" ? " - 建议优先推进" : proposalGrade === "B" ? " - 建议推进" : proposalGrade === "C" ? " - 建议谨慎推进" : proposalGrade === "不通过" ? " - 不建议推进" : ""}`;
     setConclusion(conclusionText);
-  };
-
-  // Generate report
-  const handleGenerateReport = () => {
-    setReportGenerated(true);
   };
 
   const copyFormula = () => {

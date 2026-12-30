@@ -18,6 +18,7 @@ function harness(fetch, signalApi = AbortSignal) {
       if (name === "uuid") return require("uuid");
       assert.equal(name, "react");
       return {
+        useCallback: callback => callback,
         useRef: (value) => ({ current: value }),
         useState: (value) => [value, (next) => states.push(next)],
         useEffect: (effect) => cleanup.push(effect()),

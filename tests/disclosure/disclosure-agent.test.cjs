@@ -148,6 +148,7 @@ test("缺少实验依据的百分比被拦截，不写入正文或建议", () =>
   const next = applyModelResult(
     state,
     result({
+      chapterReview: { completeness: { level: "complete", reason: "温度与泵速关系清楚。", missingItems: [] } },
       patches: [
         {
           section: "beneficialEffects",
@@ -160,7 +161,7 @@ test("缺少实验依据的百分比被拦截，不写入正文或建议", () =>
   );
   assert.equal(next.sections.beneficialEffects, "改善温度控制。");
   assert.equal(next.suggestions.length, 0);
-  assert.ok(next.issues.some((i) => i.message.includes("已拦截")));
+  assert.ok(next.issues.some((i) => /无依据数值.*30%.*已拦截/.test(i.message)));
 });
 test("手工编辑章节保留原文，质量检查不丢失候选建议", () => {
   const state = initialState();
@@ -428,19 +429,43 @@ test(
       assert.equal(task.version, 2);
       const foreign = await fetch(base + path);
       assert.equal(foreign.status, 404);
-      const document = await call(path + "/export?version=1");
+      // 仅编辑过方案的历史版本未逐步审查，不能直接导出。
+      const unreviewed = await call(path + "/export?version=1");
+      assert.equal(unreviewed.status, 409);
+      assert.match((await unreviewed.json()).error, /逐步审查/);
+      assert.equal((await call(path + "/export?version=99999")).status, 404);
+      const steps = [
+        { contactPerson: "测试人员", applicationType: "发明", technicalField: "温度控制" },
+        { techBackground: "恒定流量无法适应温差变化。" },
+        {},
+        { beneficialEffects: "流量随温差变化。", protectionPoints: "根据温差调节流量。" },
+      ];
+      for (const [index, sections] of steps.entries()) {
+        response = await call(path, command("save-step", {
+          baseVersion: task.version, writingStep: index + 1, sections,
+        }));
+        assert.equal(response.status, 200, await response.clone().text());
+        task = (await response.json()).task;
+        assert.equal(task.state.reviewedStep, index + 1);
+        assert.equal(task.state.sections.technicalSolution, edit.content);
+        if (index < 3) assert.equal((await call(path + "/export?version=" + task.version)).status, 409);
+      }
+      const reviewedVersion = task.version;
+      assert.equal((await fetch(base + path + "/export?version=" + reviewedVersion)).status, 404);
+      assert.equal((await call(path + "/export?version=1")).status, 409, "审查新版本不解锁旧版本");
+      const document = await call(path + "/export?version=" + reviewedVersion);
       assert.equal(document.status, 200);
       const zip = new AdmZip(Buffer.from(await document.arrayBuffer()));
       assert.match(zip.readAsText("word/document.xml"), /读取温度传感器/);
       response = await call(
         path,
-        command("restore", { baseVersion: 2, restoreVersion: 0 }),
+        command("restore", { baseVersion: reviewedVersion, restoreVersion: 0 }),
       );
       task = (await response.json()).task;
-      assert.equal(task.version, 3);
+      assert.equal(task.version, reviewedVersion + 1);
       assert.equal(task.state.sections.technicalSolution, "");
       response = await call(path);
-      assert.equal((await response.json()).task.version, 3);
+      assert.equal((await response.json()).task.version, reviewedVersion + 1);
     } finally {
       if (conversationId)
         await fetch(base + `/api/agent/conversations/${conversationId}`, {
@@ -503,7 +528,18 @@ test(
       );
       response = await call(path + "/upload", form);
       assert.equal(response.status, 200, await response.clone().text());
-      task = (await response.json()).task;
+      const uploaded = await response.json();
+      let job = uploaded.materialJob;
+      const deadline = Date.now() + 240000;
+      while (job && ["running", "pending"].includes(job.status) && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 500));
+        const status = await call(path + "/upload");
+        assert.equal(status.status, 200);
+        job = (await status.json()).materialJob;
+        assert.equal(job?.id, uploaded.materialJob.id);
+      }
+      if (uploaded.materialJob) assert.equal(job.status, "done", job.error || "材料处理未完成");
+      task = (await (await call(path)).json()).task;
       assert.ok(
         task.state.sources.some(
           (source) =>
@@ -561,6 +597,20 @@ test(
       const asset = await call(path + "/assets/" + task.state.images[0].id);
       assert.equal(asset.status, 200);
       assert.deepEqual(Buffer.from(await asset.arrayBuffer()), image);
+      // 上传图片后按真实审查流程逐步保存，再下载最后一个已审查版本。
+      for (const [index, sections] of [
+        { contactPerson: "测试人员", applicationType: "发明", technicalField: sample.sections.technicalField },
+        { techBackground: sample.sections.techBackground },
+        { technicalSolution: sample.sections.technicalSolution },
+        { beneficialEffects: sample.sections.beneficialEffects, protectionPoints: "通过回差控制泵速。" },
+      ].entries()) {
+        response = await call(path, command("save-step", {
+          baseVersion: task.version, writingStep: index + 1, sections,
+        }));
+        assert.equal(response.status, 200, await response.clone().text());
+        task = (await response.json()).task;
+      }
+      assert.equal(task.state.reviewedStep, 4);
       response = await call(path + `/export?version=${task.version}`);
       assert.equal(response.status, 200);
       const zip = new AdmZip(Buffer.from(await response.arrayBuffer()));

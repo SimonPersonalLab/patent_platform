@@ -1,8 +1,11 @@
 import { z } from "zod";
+import { PdfRuntimeError } from "./pdf-parser";
 import { DisclosureRequestError } from "./runtime";
 import { DisclosureParseInputError } from "./services/disclosure-parse/service";
 
 export function disclosureError(error: unknown) {
+  if (error instanceof PdfRuntimeError)
+    return Response.json({ error: error.message }, { status: 503 });
   if (error instanceof DisclosureRequestError)
     return Response.json({ error: error.message }, { status: error.status });
   if (error instanceof DisclosureParseInputError)

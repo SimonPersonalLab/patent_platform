@@ -68,50 +68,6 @@ function buildFallbackFormula(keywords: string[], ipcCodes: string[]) {
   return buildPatentSearchFormula(keywords, ipcCodes);
 }
 
-function scoreReportRelevance(
-  item: {
-    title: string;
-    abstract: string;
-    ipcCodes: string[];
-    retrievalRouteIds: string[];
-  },
-  plan: NonNullable<ReportWorkflowContext["retrievalPlan"]>,
-  strategy: NonNullable<ReportWorkflowContext["strategy"]>,
-) {
-  const routeById = new Map(plan.routes.map((route) => [route.id, route]));
-  const routeScore = item.retrievalRouteIds.reduce((total, routeId) => {
-    const purpose = routeById.get(routeId)?.purpose;
-    return (
-      total +
-      (purpose === "TECHNICAL_RELATION"
-        ? 60
-        : purpose === "CORE_FEATURE"
-          ? 45
-          : purpose === "TOPIC"
-            ? 20
-            : 10)
-    );
-  }, 0);
-  const haystack = `${item.title}\n${item.abstract}`.toLocaleLowerCase();
-  const keywordScore = strategy.keywords.reduce((total, keyword) => {
-    const normalized = keyword.toLocaleLowerCase().trim();
-    if (!normalized) return total;
-    return (
-      total +
-      (item.title.toLocaleLowerCase().includes(normalized) ? 12 : 0) +
-      (haystack.includes(normalized) ? 4 : 0)
-    );
-  }, 0);
-  const ipcScore = strategy.ipcCodes.some((code) =>
-    item.ipcCodes.some((ipc) =>
-      ipc.replace(/\s/g, "").startsWith(code.replace(/\s/g, "")),
-    ),
-  )
-    ? 8
-    : 0;
-  return routeScore + keywordScore + ipcScore;
-}
-
 async function createSearchFormula(keywords: string[], ipcCodes: string[]) {
   try {
     const { formula } = await preparationCall(
@@ -575,6 +531,7 @@ const classifyDocumentsStep = createStep({
     });
     return {
       ...inputData, classifications, classificationV2: undefined, agentTargetClassifications: undefined,
+      claimParseIssues: undefined,
       previousClassifications: undefined,
       excludedUploadedReferences: excluded.filter(item => item.patent.source === "uploaded").map(exclusionReason),
       excludedSearchPatents: excluded.filter(item => item.patent.source !== "uploaded").map(exclusionReason),

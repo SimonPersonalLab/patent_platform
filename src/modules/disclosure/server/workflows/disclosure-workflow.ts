@@ -1,9 +1,11 @@
 import { createStep, createWorkflow } from "@mastra/core/workflows";
 import { traceStage } from "@/infrastructure/observability/process-trace";
+import { assertOperationActive } from "@/infrastructure/operations/cancellation";
+import { detectionFailureReason } from "../../domain/detection-failure";
 import { z } from "zod";
 import { noopObserve } from "@mastra/core/tools";
 import { planDisclosureTools } from "../agents/disclosure-agent";
-import { commandSchema, stateSchema, modelResultSchema } from "../../contracts";
+import { stateSchema, modelResultSchema } from "../../contracts";
 import {
   disclosureFeatureTools,
   disclosureToolInputSchema,
@@ -95,9 +97,9 @@ const executeTools = createStep({
           names.push(plan.tools[++index]);
         const baseline = structuredClone(result);
         const checked = await Promise.all(
-          names.map(async (checkName) =>
-            modelResultSchema.parse(
-              await traceStage(`disclosure.tool.${checkName}`, () =>
+          names.map(async (checkName) => {
+            try {
+              const checked = await traceStage(`disclosure.tool.${checkName}`, () =>
                 disclosureFeatureTools[checkName].execute!(
                   disclosureToolInputSchema.parse({
                     state,
@@ -107,9 +109,21 @@ const executeTools = createStep({
                   }),
                   context,
                 ),
-              ),
-            ),
-          ),
+              );
+              return modelResultSchema.parse(checked);
+            } catch (error) {
+              assertOperationActive();
+              abortSignal?.throwIfAborted();
+              if (command.action !== "optimize-solution" ||
+                (checkName !== "polishDisclosureSolutionTool" && checkName !== "detectDisclosureProblemsTool")) throw error;
+              // 单个工具返回的结构异常也只能影响本项，不丢弃并行完成的另一项。
+              const failed = structuredClone(baseline);
+              const label = checkName === "polishDisclosureSolutionTool" ? "语言优化未完成" : "问题检测工具暂未完成";
+              failed.reply = `${label}，${detectionFailureReason(error)}。原文已保留。`;
+              failed.issues.push({ section: "technicalSolution", severity: "warning", message: failed.reply });
+              return failed;
+            }
+          }),
         );
         for (let checkIndex = 0; checkIndex < names.length; checkIndex++) {
           const check = checked[checkIndex];
@@ -133,6 +147,7 @@ const executeTools = createStep({
           if (toolName === "detectDisclosureProblemsTool") {
             if (command.action !== "optimize-solution") result.reply = check.reply;
             result.figureRequirements = check.figureRequirements;
+            result.solutionCompleteness = check.solutionCompleteness;
           }
         }
         result.issues = result.issues.slice(0, 40);

@@ -1,4 +1,4 @@
-import { isSolutionFinding, requiredFigureIssues, savedSolutionIssues, solutionTableIds } from "./solution-findings";
+import { chapterReviewDecision, currentChapterReview, isSolutionFinding, requiredFigureIssues, savedSolutionIssues, solutionTableIds } from "./solution-findings";
 import { imageDetectionFeedback } from "./image-detection-feedback";
 import { normalizeFigureName } from "./figure-names";
 import { formatProblemFinding } from "./grounded-problems";
@@ -16,6 +16,7 @@ import {
 import { mergeSectionImpacts, sectionImpactsFor } from "./dependencies";
 import {
   getUserTechnicalSolution,
+  inspectSolutionInput,
   inspectTechnicalSolution,
   isTechnicalSolutionPolish,
   applyExtractedUserSolution,
@@ -165,32 +166,59 @@ export function applyModelResult(
     return next;
   }
 
-  const next = applyExtractedUserChapters(
+  const reviewing = command.action === "optimize-solution";
+  const effectsOnly = command.action === "generate-benefits" || (command.action === "revise" &&
+    (command.section === "beneficialEffects" || command.section === "protectionPoints"));
+  // 方案复检不做材料提取。即使工具误返回带有来源引文的其他章节，也不能回填原稿。
+  const next = reviewing || effectsOnly ? structuredClone(state) : applyExtractedUserChapters(
     command.action === "message" || command.action === "draft"
       ? applyExtractedUserSolution(state, result)
       : state,
     result,
   );
-  if (result.materialExtractionIssue !== undefined)
+  const review = result.chapterReview ?? (effectsOnly ? currentChapterReview(next) : undefined);
+  const decision = review && chapterReviewDecision(review);
+  if (reviewing) delete next.chapterReview;
+  else if (result.chapterReview) {
+    next.chapterReview = {
+      text: next.sections.technicalSolution,
+      tableIds: solutionTableIds(next),
+      result: result.chapterReview,
+    };
+  }
+  if (effectsOnly && decision && !decision.ready) {
+    // 评估没通过时，保留本轮之前的原文、待确认建议以及其他章节的检查记录。
+    next.issues = [
+      { section: "technicalSolution" as const, severity: "warning" as const, message: decision.message },
+      ...next.issues.filter(issue => issue.message !== decision.message),
+    ].slice(0, MAX_DISCLOSURE_ISSUES);
+    next.messages.push({ role: "assistant", id: command.operationId, text: decision.message });
+    return next;
+  }
+  if (!reviewing && result.materialExtractionIssue !== undefined)
     next.materialExtractionIssue = result.materialExtractionIssue;
-  if (result.backgroundProblemDetection)
+  if (!reviewing && result.backgroundProblemDetection)
     next.backgroundProblemDetection = result.backgroundProblemDetection;
-  const comprehensive = command.action === "optimize-solution" && command.solutionScope !== "text";
+  const comprehensive = reviewing && command.solutionScope !== "text";
+  const detectionFailure = result.issues.find(issue => issue.message.startsWith("问题检测工具暂未完成"))?.message;
+  const completeness = reviewing && !detectionFailure ? result.solutionCompleteness : undefined;
   if (comprehensive || command.action === "draft" || command.action === "message") {
     if (result.keywords) next.keywords = result.keywords;
   }
   if (command.action === "check-solution" || comprehensive)
     applyImageChecks(next, result);
-  // 逐字引文校验，模型推断不能伪装成来源事实。
-  next.facts = result.facts.filter((fact) =>
-    next.sources.some(
-      (source) =>
-        source.id === fact.sourceId && source.text.includes(fact.quote),
-    ),
-  );
-  next.questions = result.questions.map((question) =>
-    question.replace(/^\s*\d+[.、．)）]\s*/, ""),
-  );
+  if (!reviewing) {
+    // 逐字引文校验，模型推断不能伪装成来源事实。
+    next.facts = result.facts.filter((fact) =>
+      next.sources.some(
+        (source) =>
+          source.id === fact.sourceId && source.text.includes(fact.quote),
+      ),
+    );
+    next.questions = result.questions.map((question) =>
+      question.replace(/^\s*\d+[.、．)）]\s*/, ""),
+    );
+  }
   const targetSections =
     command.action === "revise"
       ? [command.section]
@@ -206,7 +234,7 @@ export function applyModelResult(
       ? next.suggestions.filter(
           (patch) =>
             patch.section !== "technicalSolution" ||
-            (inspectTechnicalSolution(getUserTechnicalSolution(next)).ready &&
+            (inspectSolutionInput(getUserTechnicalSolution(next)).ready &&
               isTechnicalSolutionPolish(
                 getUserTechnicalSolution(next),
                 patch.content,
@@ -224,6 +252,8 @@ export function applyModelResult(
       DisclosureState["sectionImpacts"][number]["affectedSection"]
     >();
     for (const patch of result.patches) {
+      if (reviewing && patch.section !== "technicalSolution") continue;
+      if (effectsOnly && !targetSections.includes(patch.section)) continue;
       if (isTableReferencePatch(patch)) continue;
       if (isUserChapterSection(patch.section)) {
         if (
@@ -232,25 +262,30 @@ export function applyModelResult(
           getUserChapter(next, patch.section)
         )
           continue;
-        if (
-          !inspectTechnicalSolution(getUserTechnicalSolution(next)).ready &&
-          !(patch.section === "techBackground" && next.sections.inventionName.trim() && next.sections.technicalField.trim())
-        ) {
+        const original = getUserTechnicalSolution(next);
+        const supported = patch.section === "techBackground"
+          ? (next.sections.inventionName.trim() && next.sections.technicalField.trim()) || inspectTechnicalSolution(original).ready
+          : inspectSolutionInput(original).ready && decision?.ready;
+        if (!supported) {
           result.issues.push({
             section: patch.section,
             severity: "warning",
-            message: `请先提供${sectionLabels[patch.section]}原稿及完整核心方案，AI仅优化已有内容。`,
+            message: patch.section === "techBackground"
+              ? "请先提供技术背景原稿及完整核心方案，AI仅优化已有内容。"
+              : decision?.message || "请先评估核心技术方案的完整度。",
           });
           continue;
         }
       }
       if (patch.section === "technicalSolution") {
         const original = getUserTechnicalSolution(state);
+        // 只有本轮明确判为仅有目标时才隐藏建议。检测故障不会否定已核验的润色。
+        if (completeness?.level === "vague") continue;
         if (
           ((command.action === "revise" &&
             command.section === "technicalSolution") ||
             command.action === "optimize-solution") &&
-          inspectTechnicalSolution(original).ready &&
+          inspectSolutionInput(original).ready &&
           isTechnicalSolutionPolish(original, patch.content) &&
           (!patch.solutionBlocks ||
             patch.solutionBlocks.map((block) => block.content).join("\n") ===
@@ -334,19 +369,23 @@ export function applyModelResult(
     );
   }
   // 只有主动复检全部成功，才能用本次结果（含零条问题）替换上一版。
-  if (command.action === "optimize-solution" && getUserTechnicalSolution(state).trim() &&
-      !result.issues.some(issue => issue.message.startsWith("问题检测工具暂未完成"))) {
+  if (reviewing) next.solutionDetectionFailure = detectionFailure;
+  if (reviewing && inspectSolutionInput(getUserTechnicalSolution(state)).ready && !detectionFailure) {
     next.problemDetection = {
       issues: result.issues.filter(isSolutionFinding).slice(0, 40),
       sections: { ...state.sections },
       tableIds: solutionTableIds(state),
       figureRequirements: result.figureRequirements,
+      completeness,
     };
   }
   const checks = checkDisclosure(next);
-  const solutionAssessment = inspectTechnicalSolution(
-    getUserTechnicalSolution(next),
-  );
+  const originalSolution = getUserTechnicalSolution(next);
+  const solutionAssessment = reviewing || decision || effectsOnly ||
+    (command.action === "revise" && command.section === "technicalSolution") ||
+    ((command.action === "message" || command.action === "draft") && originalSolution.trim())
+    ? inspectSolutionInput(originalSolution)
+    : inspectTechnicalSolution(originalSolution);
   const promptForSolution = !solutionAssessment.ready &&
     command.action !== "optimize-solution" && command.action !== "check-solution" && command.action !== "check";
   if (promptForSolution)
@@ -356,7 +395,10 @@ export function applyModelResult(
     ]
       .filter((question, index, all) => all.indexOf(question) === index)
       .slice(0, 3);
-  next.issues = [...checks, ...result.issues.filter(issue => !isSolutionFinding(issue))]
+  if (decision?.ready && decision.message)
+    checks.push({ section: "technicalSolution", severity: "warning", message: decision.message });
+  next.issues = [...checks, ...result.issues.filter(issue =>
+    !isSolutionFinding(issue) && (!reviewing || issue.section === "technicalSolution"))]
     .filter(
       (issue, index, all) =>
         all.findIndex(
@@ -374,10 +416,15 @@ export function applyModelResult(
       : next.issues.length
         ? "draft"
         : "ready";
-  next.messages.push({
-    role: "assistant",
-    id: command.operationId,
-    text: promptForSolution && command.section !== "techBackground" && command.action !== "generate-background" ? solutionAssessment.message : result.reply,
-  });
+  let reply = result.reply;
+  if (decision && !decision.ready) reply = decision.message;
+  else if (reviewing && detectionFailure) reply = detectionFailure;
+  else if (completeness?.level === "vague")
+    reply = "请先补充技术方案的具体做法，原文已保留。";
+  else if (completeness?.level === "partial")
+    reply = "已识别出具体做法，请查看检测结果中的补充建议。";
+  else if (promptForSolution && command.section !== "techBackground" && command.action !== "generate-background")
+    reply = solutionAssessment.message;
+  next.messages.push({ role: "assistant", id: command.operationId, text: reply });
   return next;
 }

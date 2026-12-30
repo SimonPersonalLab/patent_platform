@@ -14,9 +14,11 @@ import {
 } from "../service-adapter";
 import {
   getUserTechnicalSolution,
-  inspectTechnicalSolution,
+  inspectSolutionInput,
   applyExtractedUserSolution,
 } from "../../domain/technical-solution-policy";
+import { chapterReviewDecision } from "../../domain/solution-findings";
+import { reviewChapterState } from "../chapter-review";
 
 export const disclosureToolInputSchema = z.object({
   state: stateSchema,
@@ -96,17 +98,17 @@ export const validateUserSolutionTool = createTool({
   inputSchema: disclosureToolInputSchema,
   outputSchema: z.object({ ready: z.boolean(), result: modelResultSchema }),
   execute: async (input) => {
-    const assessment = inspectTechnicalSolution(
-      getUserTechnicalSolution(
-        applyExtractedUserSolution(input.state, input.result),
-      ),
-    );
     const result = structuredClone(input.result);
+    const state = applyExtractedUserSolution(input.state, input.result);
+    const polishing = input.command.action === "revise" && input.command.section === "technicalSolution";
+    if (!polishing) result.chapterReview = await reviewChapterState(state, input.command.action);
+    const assessment = result.chapterReview
+      ? chapterReviewDecision(result.chapterReview)
+      : inspectSolutionInput(getUserTechnicalSolution(state));
     if (!assessment.ready) {
       result.reply = assessment.message;
-      result.questions = [
-        "请填写并保存核心技术方案：具体组成或输入、实现步骤或连接关系、输出或执行方式是什么？",
-      ];
+      if (result.chapterReview && "completeness" in result.chapterReview)
+        result.questions = result.chapterReview.completeness.missingItems.slice(0, 3);
       result.issues.push({
         section: "technicalSolution",
         severity: "error",

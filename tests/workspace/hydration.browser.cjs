@@ -2,7 +2,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { chromium } = require("playwright");
 
-// 在 Next 开发服务上检查首次加载和刷新。React 遇到属性不匹配时可能保留服务端 ID，
+// 在开发服务和独立发布包上检查首次加载和刷新。React 遇到属性不匹配时可能保留服务端 ID，
 // 因此还要用打开后的菜单反查触发按钮，不能只看页面是否正常显示。
 test("工作台水合后，新建任务按钮与菜单保持双向关联", async (t) => {
   const browser = await chromium.launch();
@@ -18,7 +18,7 @@ test("工作台水合后，新建任务按钮与菜单保持双向关联", async
   ];
   for (const path of paths) {
     await t.test(path, async (t) => {
-      const page = await browser.newPage({ baseURL: "http://127.0.0.1:3000" });
+      const page = await browser.newPage({ baseURL: process.env.REPORT_TEST_BASE_URL || "http://127.0.0.1:3000" });
       t.after(() => page.close());
       const errors = [];
       page.on("pageerror", (error) => errors.push(error.message));
@@ -43,10 +43,15 @@ test("工作台水合后，新建任务按钮与菜单保持双向关联", async
         assert.deepEqual(errors, []);
         const id = await trigger.getAttribute("id");
         assert.ok(id);
-        assert.ok(
-          (await response.text()).includes(`id="${id}"`),
-          "首屏 HTML 应包含按钮 ID",
-        );
+        const html = await response.text();
+        // 静态生产页可能只预渲染 Suspense 加载占位，菜单在客户端挂载。
+        // 有服务端按钮时仍须核对实际 ID，不能用加载占位绕过水合检查。
+        if (process.env.PATENT_TEST_STANDALONE === "1" && !html.includes('aria-label="新建任务"')) {
+          assert.match(html, /data-dgst="BAILOUT_TO_CLIENT_SIDE_RENDERING"/);
+          assert.match(html, /role="status"[^>]*>正在加载/);
+        } else {
+          assert.ok(html.includes(`id="${id}"`), "首屏 HTML 应包含按钮 ID");
+        }
         await trigger.click();
         await menu.waitFor();
         const menuId = await menu.getAttribute("id");

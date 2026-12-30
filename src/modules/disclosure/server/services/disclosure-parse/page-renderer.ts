@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { assertOperationActive, operationSignal } from "@/infrastructure/operations/cancellation";
 import { traceStage } from "@/infrastructure/observability/process-trace";
 import { textOnlyPages } from "./text-only-pages";
+import { createPdfParser } from "../../pdf-parser";
 
 const execute = promisify(execFile);
 const wordExport = `
@@ -77,9 +78,8 @@ export type DisclosurePageImage = { page: number; data: Buffer; mime: "image/jpe
 export async function renderDisclosurePages(fileName: string, buffer: Buffer): Promise<DisclosurePageImage[]> {
   const pdf = /\.docx?$/i.test(fileName) ? await traceStage("upload.office_to_pdf", () => officePdf(buffer, /\.docx$/i.test(fileName) ? ".docx" : ".doc")) : buffer;
   if (pdf.subarray(0, 5).toString("ascii") !== "%PDF-") throw new Error("文件无法渲染为有效 PDF 页面，请检查文件是否损坏或加密。");
-  const { PDFParse } = await import("pdf-parse");
   const { default: sharp } = await import("sharp");
-  const parser = new PDFParse({ data: pdf });
+  const parser = await createPdfParser(pdf);
   try {
     const info = await parser.getInfo();
     const maxPages = Number(process.env.DISCLOSURE_VISION_MAX_PAGES || 40);

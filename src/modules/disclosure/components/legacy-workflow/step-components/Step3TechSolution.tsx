@@ -117,6 +117,7 @@ export function Step3TechSolution() {
                     </div>
                   ) : block.imageUrl ? (
                     <div className="space-y-3">
+                      {/* eslint-disable-next-line @next/next/no-img-element -- 直接预览用户选择的图片，保持原图尺寸和本地地址。 */}
                       <img
                         src={block.imageUrl || "/placeholder.svg"}
                         alt={block.content}
