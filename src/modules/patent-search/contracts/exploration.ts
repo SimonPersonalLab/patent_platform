@@ -67,6 +67,7 @@ export const explorationSnapshotSchema = z.object({
   layers: z.object({ main: z.number().int().nonnegative(), expanded: z.number().int().nonnegative() }).optional(),
   vectors: z.array(z.object({ id: z.string(), version: z.string(), unit: z.number().int().nonnegative().optional() })).max(20000),
   counts: z.record(z.object({ keyword: z.number(), semantic: z.number(), both: z.number() })).optional(),
+  formulaCounts: z.record(z.number().int().nonnegative()).optional(),
   partial: z.boolean().optional(),
   status: z.string(),
   keyword: z.number().int().nonnegative(),

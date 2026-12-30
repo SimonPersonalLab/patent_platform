@@ -128,6 +128,54 @@ test("交底书术语、单图检查和附件提取反馈", async t => {
     assert.deepEqual(actions, Array(4).fill("explain-terms"));
   });
 
+  await t.test("术语和释义分区编辑，添加、回车和删除后焦点定位正确，窄屏可读", async t => {
+    const page = await open(t, 2, { setup(state) {
+      state.keywords = [
+        { term: "液冷回路", definition: "供冷却液循环流动的封闭管路，用于带走电池组产生的热量。" },
+        { term: "温差阈值", definition: "控制器调整循环泵转速时所依据的进出口温度差设定值。" },
+        { term: "NTC 热敏电阻", definition: "阻值随温度升高而降低的电阻元件，用于测量冷却液温度。" },
+      ];
+    } });
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await page.getByRole("button", { name: /^关键术语/ }).click();
+    const editor = page.getByRole("region", { name: "关键术语释义" });
+    const field = name => editor.getByLabel(name, { exact: true });
+    const focused = locator => locator.evaluate(node => document.activeElement === node);
+    await field("术语 1").waitFor();
+    if (process.env.TERM_EDITOR_PREVIEW) {
+      await page.getByRole("complementary", { name: "方案辅助工具" })
+        .screenshot({ path: process.env.TERM_EDITOR_PREVIEW + "/desktop.png" });
+    }
+    await field("术语 1").press("Tab");
+    assert.ok(await focused(field("释义 1")));
+    await button(editor, "添加").click();
+    await field("术语 4").waitFor();
+    await page.waitForFunction(() => document.activeElement.getAttribute("aria-label") === "术语 4");
+    await field("术语 4").fill("循环泵");
+    await page.keyboard.press("Enter");
+    assert.ok(await focused(field("释义 4")));
+    await page.keyboard.type("A");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("B");
+    assert.equal(await field("释义 4").inputValue(), "A\nB");
+    await page.getByText("已自动保存", { exact: true }).waitFor();
+    await page.reload();
+    await page.getByRole("button", { name: /^关键术语/ }).click();
+    assert.equal(await field("术语 4").inputValue(), "循环泵");
+    assert.equal(await field("释义 4").inputValue(), "A\nB");
+    await button(editor, "删除术语 4").click();
+    await page.waitForFunction(() => document.activeElement.getAttribute("aria-label") === "术语 3");
+    await page.setViewportSize({ width: 375, height: 812 });
+    const drawer = page.getByRole("dialog", { name: "方案辅助工具" });
+    await drawer.waitFor();
+    await field("释义 3").waitFor();
+    if (process.env.TERM_EDITOR_PREVIEW) await drawer.screenshot({ path: process.env.TERM_EDITOR_PREVIEW + "/mobile.png" });
+    await field("术语 1").fill("超长技术术语".repeat(35));
+    await field("释义 1").fill("冷却回路\n".repeat(120));
+    assert.ok(await editor.evaluate(node => node.scrollWidth <= node.clientWidth));
+    assert.ok(await field("术语 1").evaluate(node => node.scrollWidth <= node.clientWidth));
+  });
+
   await t.test("方案中粘贴 Word 和 Excel 表格，刷新后保留合并单元格，移除时不改变正文", async t => {
     const actions = [];
     const page = await open(t, 2, { command(input, state) {

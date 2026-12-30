@@ -45,3 +45,31 @@ export function unionFormula(set: FormulaSet) {
   if (modes.includes("keywords")) return modes.includes("ipc") ? keyword + " OR " + ipc : keyword;
   return modes.includes("ipc") ? ipc : keyword + " AND " + ipc;
 }
+
+// 只有条件在每个正向分支都必选时才标为联合检索。排除分类号不算 IPC 命中。
+export function formulaMethod(formula: string): FormulaType | "formula" {
+  const text = 1, ipc = 2, other = 4;
+  function fields(node: PatentFormulaNode, negative = false): number {
+    if (node.type === "not") return fields(node.child, !negative);
+    if (node.type === "term") {
+      if (negative) return 0;
+      if (node.field === "IPC") return ipc;
+      return ["PN", "PA", "CPC"].includes(node.field) ? other : text;
+    }
+    const a = fields(node.left, negative), b = fields(node.right, negative);
+    if ((node.type === "and") !== negative) return a | b;
+    return a === b ? a : other;
+  }
+  try {
+    const required = fields(parsePatentFormula(formula));
+    if (required === (text | ipc)) return "keywords_ipc";
+    if (required === text) return "keywords";
+    if (required === ipc) return "ipc";
+  } catch { /* 未能还原字段的旧式保留为整式 */ }
+  return "formula";
+}
+
+// 全部特征使用单独的并集计数，同一篇专利跨特征命中只算一次。
+export function formulaCountKey(type: FormulaType, route: string, both: boolean) {
+  return (both ? "paired:" : "type:") + (route || "all") + ":" + type;
+}

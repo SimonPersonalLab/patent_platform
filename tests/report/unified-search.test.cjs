@@ -320,12 +320,22 @@ test("按原式独立标记三种来源，每特征只向量化一次。混合�
   assert.deepEqual(deps.embeddings, data.features.map(f => f.text));
   assert.deepEqual(searchResult.items[0].retrievalRouteIds, ids);
   const main = deps.texts[0];
+  const buckets = main.aggs.sources.filters.filters;
+  assert.equal(buckets["type:all:keywords"].bool.should.length, 2);
+  assert.equal(buckets["type:all:ipc"].bool.should.length, 1);
+  assert.deepEqual(buckets["type:all:keywords"].bool.should, [buckets["type:unit:0:keywords"], buckets["type:unit:1:keywords"]]);
+  assert.deepEqual(buckets["paired:all:ipc"].bool.should, [buckets["paired:unit:0:ipc"]]);
   for (const id of ids) assert.ok(JSON.stringify(main.query).includes('"_name":"' + id + '"'));
   const snap = explorationSnapshotSchema.parse({ ...searchResult.exploration,
     vectors: [{ unit: 0, id: "A", version: "v" }, { unit: 1, id: "B", version: "v" }] });
+  const { resultSourceCounts } = require("../../src/modules/report/domain/result-sources.ts");
+  const counts = resultSourceCounts(sources, snap, 1, searchResult.items);
+  assert.equal(counts.count({ formulaType: "keywords" }), 1, "跨特征重复命中不能相加");
+  assert.equal(counts.count({ method: "both", routeId: "unit:0", formulaType: "ipc" }), 1);
   const page = async (filter, channel = "both") => {
     await explorePatents(strategy, { channel, routes: filter && selected(filter), cursor: [2, "D2"] }, snap, deps);
     const body = deps.texts.at(-1);
+    assert.equal(body.aggs, undefined, "分页复用整轮统计");
     assert.deepEqual(body.search_after, [2, "D2"]);
     return body.query.bool.filter.at(-1).bool.should;
   };

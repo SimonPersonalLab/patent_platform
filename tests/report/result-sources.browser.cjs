@@ -596,6 +596,50 @@ test("粘贴与上传同一短方案都可从提取特征走到检索结果，�
   assert.deepEqual(errors, []);
 });
 
+test("纯语义命中时保留整轮统计，三种检索式均显示零篇", async t => {
+  const formula = '"化学电池" OR H01M14/00';
+  const formulaSet = { modes: ["keywords", "keywords_ipc", "ipc"], keyword: '("化学电池")', ipcCodes: ["H01M14/00"] };
+  const manualSearch = {
+    formula, keywords: [], ipcCodes: [], topic: "化学电池",
+    formulaLabels: { formula, connector: "OR", features: [{ label: "检索式 1", title: "化学电池", formula, formulaSet }] },
+    exploration: { mode: "hybrid", semanticText: "化学电池", ipc: "", ipcPolicy: "strict" },
+  };
+  const items = Array.from({ length: 5 }, (_, i) => patent(i, "unit:0:semantic"));
+  const exploration = { status: "ready", keyword: 0, semantic: 5, both: 0, vectors: [] };
+  const report = { id: "report", workflowRunId: "run", conversationId: "counts", currentStage: "document-selection",
+    status: "awaiting_approval", state: { manualSearch, searchResult: { total: 5, items, exploration } },
+    pendingApproval: { kind: "document-selection", data: { items } } };
+  const { page, errors, scope, button } = await open(t, 1366, (path, body) => {
+    if (path.endsWith("/workspace")) return { revision: body.revision + 1 };
+    if (path === "/api/agent/reports" && !body) return { report, workspace: { revision: 0 } };
+    if (path.endsWith("/results")) return body.routes.includes("unit:0:semantic") ? { items, total: 5 } : { items: [], total: 0 };
+    throw new Error(path);
+  });
+  await page.goto("/report?conversationId=counts");
+  await page.getByRole("tab", { name: "专利检索" }).click();
+  await button("专利检索结果").click();
+  await mainCount(page, 5);
+  const header = page.getByRole("region", { name: "候选专利" }).locator("header");
+  const type = scope.getByRole("combobox", { name: "检索式类型" });
+  const summary = "本次共检索到 5 篇专利，其中检索式命中 0 篇，语义检索命中 5 篇，双路命中 0 篇。";
+  assert.ok((await header.textContent()).includes(summary));
+  assert.deepEqual(await method(page).locator("option").allTextContents(), ["全部方式（5）", "混合检索（0）", "检索式检索（0）", "语义检索（5）"]);
+  assert.deepEqual(await type.locator("option").allTextContents(), ["全部类型（5）", "仅关键词（0）", "关键词 + IPC（0）", "仅 IPC（0）"]);
+  for (const width of [1366, 768, 390]) {
+    await page.setViewportSize({ width, height: 840 });
+    await page.evaluate(() => document.fonts.ready);
+    assert.ok(await header.evaluate(node => node.scrollWidth <= node.clientWidth));
+    if (process.env.RESULT_COUNT_PREVIEW) await header.screenshot({ path: process.env.RESULT_COUNT_PREVIEW + "/" + width + ".png" });
+  }
+  await type.selectOption("keywords");
+  await mainCount(page, 0);
+  assert.ok((await header.textContent()).includes(summary));
+  await method(page).selectOption("semantic");
+  await mainCount(page, 5);
+  assert.ok(await type.isDisabled());
+  assert.deepEqual(errors, []);
+});
+
 test("三项来源筛选联动，混合检索按所选特征内的检索式配对，翻页、切换语义及标签跳转", async t => {
   const { featureStrategy } = require("../../src/modules/report/domain/result-sources.ts");
   const { withFormulaDefaults } = require("../../src/modules/report/domain/report-keyword-formula.ts");

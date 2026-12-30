@@ -1,6 +1,6 @@
 import { assertOperationActive } from "@/infrastructure/operations/cancellation";
 import type { SearchStrategy } from "../../contracts/agent";
-import { formulaEntries } from "../../domain/formula-set";
+import { formulaCountKey, formulaEntries, formulaMethod, type FormulaType } from "../../domain/formula-set";
 import { retrievalUnits, semanticQueryText, sourceUnits, vectorText } from "../../domain/search-units";
 import { scopeCodes, type ExplorationSnapshot, type ResultPage } from "../../contracts/exploration";
 import { parsePatentFormula, type PatentFormulaNode } from "../../domain/formula";
@@ -192,10 +192,23 @@ export async function explorePatents(strategy: SearchStrategy, page: ResultPage 
     return { lexical, semantic, ranked };
   });
   const paired = new Map<string, Json>();
+  const sources = sourceUnits(units);
+  const typeFilters = new Map<string, Json[]>();
+  function countBranch(route: string, type: FormulaType | "formula", clause: Json, pair?: Json) {
+    if (saved || type === "formula") return;
+    for (const [both, query] of [[false, clause], [true, pair]] as const) {
+      if (!query) continue;
+      const key = formulaCountKey(type, "", both);
+      const group = typeFilters.get(key) ?? [];
+      group.push(query);
+      typeFilters.set(key, group);
+      // 各特征的计数和跨特征的并集都沿用分页筛选的条件。
+      if (sources.length > 1 || branches.length) aggregations[formulaCountKey(type, route, both)] = query;
+    }
+  }
   const textBranches: Json[][] = units.map(() => []);
   const semanticNames: string[][] = units.map(() => []);
   const intersect = (a: Json, b: Json): Json => ({ bool: { filter: [a, b] } });
-  const sources = sourceUnits(units);
   for (const { unit, lexicalIndex, semanticIndex } of sources) {
     const sim = unit.id + ":semantic";
     const meaning = parts[semanticIndex]?.semantic;
@@ -205,23 +218,28 @@ export async function explorePatents(strategy: SearchStrategy, page: ResultPage 
     }
     if (lexicalIndex < 0) continue;
     const aggregate = parts[lexicalIndex].lexical;
-    const register = (id: string, clause: Json) => {
+    const register = (id: string, clause: Json, type: FormulaType | "formula") => {
       routeMap.set(id, clause);
       if (meaning && mode === "hybrid") paired.set(id, intersect(clause, meaning));
+      if (!branches.length) countBranch(unit.id, type, clause, paired.get(id));
     };
     if (unit.formulaSet) {
       const variants = formulaEntries(unit.formulaSet).map(({ type, formula }) => {
         const id = unit.id + ":" + type;
         const branch = formulaToQuery(parsePatentFormula(formula, "FULL"));
-        register(id, units[lexicalIndex].combinedFeatures ? intersect(aggregate, branch) : branch);
+        register(id, units[lexicalIndex].combinedFeatures ? intersect(aggregate, branch) : branch, type);
         return named(branch, id);
       });
       textBranches[lexicalIndex].push(anyOf(variants));
     } else {
       const id = unit.id + ":keyword";
-      register(id, aggregate);
+      register(id, aggregate, !saved && planned && !branches.length && unit.formula ? formulaMethod(unit.formula) : "formula");
       if (planned && !branches.length) textBranches[lexicalIndex].push(named(aggregate, id));
     }
+  }
+  if (!saved) {
+    branches.forEach((branch, i) => countBranch("formula-group:" + i, formulaMethod(groups[i]), branch));
+    for (const [key, clauses] of typeFilters) aggregations[key] = anyOf(clauses);
   }
   // 以原式评分，命中标记不叠加分值。AND 组合的所有子特征必须同时符合原式。
   const textQueries = parts.map(({ lexical }, i) => {
@@ -301,7 +319,7 @@ export async function explorePatents(strategy: SearchStrategy, page: ResultPage 
     query: ranked,
     // 分层只影响本页命中和总数。聚合与轮次比较始终使用未截断的完整集合。
     ...(split && layer !== "all" ? { post_filter: layer === "main" ? primary : { bool: { must_not: [primary] } } } : {}),
-    ...(!saved && (mode === "hybrid" || planned) ? { aggs: { sources: {
+    ...(!saved && (mode === "hybrid" || planned || branches.length) ? { aggs: { sources: {
       filters: { filters: { keyword: lexical, semantic, both, ...aggregations } },
     } } } : {}),
     sort: [
@@ -320,10 +338,19 @@ export async function explorePatents(strategy: SearchStrategy, page: ResultPage 
   const exploration: ExplorationSnapshot = {
     ranking: current ? 2 : undefined, review,
     vectors, status, partial: saved?.partial ?? recalled?.partial,
-    counts: saved?.counts ?? (planned && counts ? Object.fromEntries(units.map(({ id }) => [id, {
-      keyword: counts[id + ":keyword"]?.doc_count ?? 0, semantic: counts[id + ":semantic"]?.doc_count ?? 0,
-      both: counts[id + ":both"]?.doc_count ?? 0,
-    }])) : undefined),
+    formulaCounts: saved?.formulaCounts ?? (counts && typeFilters.size ? Object.fromEntries(
+      Object.entries(counts).filter(([key]) => key.startsWith("type:") || key.startsWith("paired:"))
+        .map(([key, bucket]) => [key, bucket.doc_count]),
+    ) : undefined),
+    counts: saved?.counts ?? (planned && counts ? Object.fromEntries(sources.map(({ unit, lexicalIndex, semanticIndex }) => {
+      // AND 组合可能共享整式，也可能只有部分特征保留语义输入。
+      const text = units[lexicalIndex]?.id, meaning = units[semanticIndex]?.id;
+      return [unit.id, {
+        keyword: text ? counts[text + ":keyword"]?.doc_count ?? 0 : 0,
+        semantic: meaning ? counts[meaning + ":semantic"]?.doc_count ?? 0 : 0,
+        both: text && meaning ? counts[text === meaning ? text + ":both" : "both"]?.doc_count ?? 0 : 0,
+      }];
+    })) : undefined),
     keyword: saved?.keyword ?? counts?.keyword.doc_count ?? (mode === "formula" ? total.value : 0),
     semantic: saved?.semantic ?? counts?.semantic.doc_count ?? (mode === "semantic" ? total.value : 0),
     both: saved?.both ?? counts?.both.doc_count ?? 0,

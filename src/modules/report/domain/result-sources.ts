@@ -1,10 +1,10 @@
-import { formulaEntries, formulaTypes, type FormulaSet } from "@/modules/patent-search/domain/formula-set";
+import { formulaCountKey, formulaEntries, formulaMethod, formulaTypes, type FormulaSet } from "@/modules/patent-search/domain/formula-set";
+import type { ExplorationSnapshot } from "@/modules/patent-search/contracts/exploration";
 import { featureExploration, retrievalUnits, sharedSearch, sourceUnits, positiveText } from "@/modules/patent-search/domain/search-units";
 import { z } from "zod";
 import type { FormulaLabels, SearchStrategy } from "@/modules/patent-search/contracts/agent";
 import { formatKeywordExpression } from "@/modules/patent-search/domain/keyword-expression";
 import type { RetrievalPlan } from "@/modules/patent-search/contracts/retrieval";
-import { parsePatentFormula, type PatentFormulaNode } from "@/modules/patent-search/domain/formula";
 import { independentFormulaGroups } from "@/modules/patent-search/domain/formula-groups";
 import type { ReportWorkflowContext } from "../contracts";
 import { buildFeatureTree } from "./feature-tree";
@@ -52,28 +52,46 @@ export function matchesResultSources(sources: ResultSource[], ids: string[] = []
   return sources.some(source => hits.has(source.id) && (!both || hits.has(source.formulaId + ":semantic")));
 }
 
-// 只有条件在每个正向分支都必选时才标为联合检索。排除分类号不算 IPC 命中。
-export function formulaMethod(formula: string): ResultSource["method"] {
-  const text = 1, ipc = 2, other = 4;
-  function fields(node: PatentFormulaNode, negative = false): number {
-    if (node.type === "not") return fields(node.child, !negative);
-    if (node.type === "term") {
-      if (negative) return 0;
-      if (node.field === "IPC") return ipc;
-      return ["PN", "PA", "CPC"].includes(node.field) ? other : text;
-    }
-    const a = fields(node.left, negative), b = fields(node.right, negative);
-    if ((node.type === "and") !== negative) return a | b;
-    return a === b ? a : other;
+/** 统计整轮去重结果。旧记录只有在保存了全部命中来源时才能从列表补算。 */
+export function resultSourceCounts(sources: ResultSource[], snapshot: ExplorationSnapshot | undefined,
+  resultTotal: number, items: { retrievalRouteIds?: string[] }[]) {
+  const total = snapshot?.layers ? snapshot.layers.main + snapshot.layers.expanded : resultTotal;
+  const complete = total === items.length && items.every(item => item.retrievalRouteIds?.length);
+  if (!snapshot && (!complete || !sources.some(source => source.formulaId))) return;
+  function countItems(filter: ResultFilter) {
+    const selected = filterResultSources(sources, filter);
+    return items.filter(item => matchesResultSources(selected, item.retrievalRouteIds, filter.method === "both")).length;
   }
-  try {
-    const required = fields(parsePatentFormula(formula));
-    if (required === (text | ipc)) return "keywords_ipc";
-    if (required === text) return "keywords";
-    if (required === ipc) return "ipc";
-  } catch { /* 未能还原字段的旧式保留为整式 */ }
-  return "formula";
+  const summary = {
+    total,
+    keyword: snapshot?.keyword ?? countItems({ method: "formula" }),
+    semantic: snapshot?.semantic ?? countItems({ method: "semantic" }),
+    both: snapshot?.both ?? countItems({ method: "both" }),
+  };
+  function count(filter: ResultFilter): number | undefined {
+    const { routeId = "", method, formulaType } = filter;
+    const single = !routeId || sources.every(s => (s.formulaId ?? s.id) === routeId);
+    const scope = single ? summary : snapshot?.counts?.[routeId];
+    if (formulaType) {
+      const both = method === "both";
+      const key = formulaCountKey(formulaType, single ? "" : routeId, both);
+      const stored = snapshot?.formulaCounts?.[key];
+      if (stored !== undefined) return stored;
+      const matching = filterResultSources(sources, { routeId, method: both ? "both" : "formula" });
+      const available = both ? scope?.both : scope?.keyword;
+      if (available === 0 || (available !== undefined && matching.every(s => s.method === formulaType))) return available;
+    } else if (scope) {
+      if (method === "formula") return scope.keyword;
+      if (method === "semantic") return scope.semantic;
+      if (method === "both") return scope.both;
+      return single ? total : scope.keyword + scope.semantic - scope.both;
+    }
+    return complete ? countItems(filter) : undefined;
+  }
+  return { ...summary, count };
 }
+
+export { formulaMethod };
 
 export function featureResultSources(plan: RetrievalPlan): ResultSource[] {
   const { displayIds } = buildFeatureTree(plan);

@@ -20,7 +20,7 @@ import { describeSearchFilters } from "../domain/search-conditions";
 import { ReportSearchGuidance } from "./report-search-guidance";
 import { ReportLoading } from "./report-step-heading";
 import { formulaTypeLabels } from "@/modules/patent-search/domain/formula-set";
-import { filterResultSources, matchesResultSources, reportResultSources, type ResultFilter } from "../domain/result-sources";
+import { filterResultSources, matchesResultSources, reportResultSources, resultSourceCounts, type ResultFilter } from "../domain/result-sources";
 import { PassageEvidence, ResultSourceFilter } from "./result-source-filter";
 
 export type Patent = NonNullable<ReportWorkflowContext["searchResult"]>["items"][number];
@@ -101,6 +101,7 @@ export function ReportPatentSelection({
   const warnings = [...(state.retrievalWarnings ?? [])];
   if (snapshot?.review?.unavailable) warnings.push("部分正文暂不可用，已保留检索结果。");
   const total = state.searchResult?.total ?? items.length;
+  const counts = resultSourceCounts(sources, snapshot, total, items);
   const toggle = (id: string, item?: SearchReference) => onSelection(ids.includes(id) ? ids.filter(value => value !== id) : [...ids, id], item);
   if (options?.ipc && options.ipcPolicy !== "off") filters.push("IPC " + ipcPolicies[options.ipcPolicy] + " " + options.ipc);
   const scrollToResults = () => list.current?.closest("[data-report-scroll]")?.scrollTo({ top: 0 });
@@ -109,7 +110,9 @@ export function ReportPatentSelection({
       ...(options && onlySelected ? { onlySelected: false } : {}) });
     scrollToResults();
   };
-  const sourceControls = { sources, snapshot: !currentView.against && !onlySelected && !filter.trim() ? snapshot : undefined, value: activeFilter ?? {}, disabled: busy, onChange: changeSource };
+  const fullRound = !currentView.against && !onlySelected && !filter.trim();
+  const sourceControls = { sources, snapshot: fullRound ? snapshot : undefined, count: fullRound ? counts?.count : undefined,
+    value: activeFilter ?? {}, disabled: busy, onChange: changeSource };
   const changePage = (value: number) => {
     const next = remote.page?.next;
     update({ page: value, ...(remote.enabled ? {
@@ -134,6 +137,12 @@ export function ReportPatentSelection({
                 conversationId={conversationId} busy={busy} onRemove={onFavorite} />}
             </div>
           </div>
+          {counts && <p className="text-balance text-sm leading-6 text-muted-foreground tabular-nums @max-[24rem]/step-title:text-xs" aria-label="本次检索统计">
+            <span className="inline-block">本次共检索到 <strong className="font-semibold text-foreground">{counts.total.toLocaleString()}</strong> 篇专利，</span>
+            <span className="inline-block">其中检索式命中 <strong className="font-semibold text-foreground">{counts.keyword.toLocaleString()}</strong> 篇，</span>
+            <span className="inline-block">语义检索命中 <strong className="font-semibold text-foreground">{counts.semantic.toLocaleString()}</strong> 篇，</span>
+            <span className="inline-block">双路命中 <strong className="font-semibold text-foreground">{counts.both.toLocaleString()}</strong> 篇。</span>
+          </p>}
           <ResultSourceFilter detailed {...sourceControls}>
             <label className="flex h-10 min-w-0 flex-[2_1_0] items-center gap-2 rounded-lg border bg-card px-3 focus-within:ring-2 focus-within:ring-ring/30">
               <Search className="size-4 shrink-0 text-muted-foreground" aria-hidden />
